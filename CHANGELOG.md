@@ -3,6 +3,11 @@
 All notable changes to Space Hunter. Versions follow [semantic versioning](https://semver.org): the last number is
 for fixes, the middle number is for new features, and the first number is for big changes.
 
+## 1.7.1 (2026-12-24)
+
+- **Linux: Space Hunter reopens by itself after an update.** Before, the update installed but the app stayed closed.
+- Windows and Mac: no changes.
+
 ## 1.7.0 (2026-12-24)
 
 See what a clean would delete before you press Clean.
