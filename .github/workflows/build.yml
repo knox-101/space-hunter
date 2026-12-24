@@ -14,7 +14,7 @@ permissions:
 jobs:
   mac:
     name: macOS app
-    runs-on: macos-latest
+    runs-on: macos-15-intel   # builds for Apple silicon too; the Apple silicon machines are often full
     steps:
       - uses: actions/checkout@v5
       - name: Build Space Hunter.app (universal)

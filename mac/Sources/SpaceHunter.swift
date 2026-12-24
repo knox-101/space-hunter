@@ -11,6 +11,7 @@ import AppKit
 import CoreText
 import Security
 import DiskArbitration
+import Metal
 
 // MARK: - Model
 
@@ -337,9 +338,9 @@ struct DiskLine: Identifiable {
         return first + shown + [together]
     }
 
-    // From 100 GB up, no decimals: "about 620 GB"
+    // From 100 GB up (as rounded), no decimals: "about 620 GB"
     static func round(_ b: Int64) -> String {
-        b >= 107_374_182_400 && b < 1_073_688_136_909 ? String(format: "%.0f GB", Double(b) / 1_073_741_824) : Engine.fmt(b)
+        b >= 107_320_495_309 && b < 1_073_688_136_909 ? String(format: "%.0f GB", Double(b) / 1_073_741_824) : Engine.fmt(b)
     }
 
     // "about": files can be in use, and what goes to the Trash frees nothing yet
@@ -1822,9 +1823,18 @@ struct SketchView: View {
     let paint: (inout Sketch, CGSize) -> Void
     init(_ paint: @escaping (inout Sketch, CGSize) -> Void) { self.paint = paint }
     var body: some View {
-        if #available(macOS 12, *) { SketchCanvas(paint: paint) } else { legacy }
+        if #available(macOS 12, *), SketchView.canvas { SketchCanvas(paint: paint) } else { legacy }
     }
-    // macOS 11: each step becomes an ordinary shape or text, stacked in order
+    // Canvas draws with the graphics chip. A virtual Intel Mac has only a stand-in for one, and Canvas ends the app there.
+    static let canvas: Bool = {
+        #if arch(x86_64)
+        guard let chip = MTLCreateSystemDefaultDevice() else { return false }
+        return !chip.name.contains("Paravirtual")
+        #else
+        return true
+        #endif
+    }()
+    // macOS 11, and Macs where Canvas can't draw: each step becomes an ordinary shape or text, stacked in order
     var legacy: some View {
         GeometryReader { g in
             let s = SketchView.record(g.size, paint)
@@ -3166,7 +3176,7 @@ struct TierColumn: View {
                     // unticks it when all of it is ticked; the open section stays as it is
                     HStack(alignment: .center, spacing: 6) {
                         SectionBox(state: boxState, ink: on || hot ? Theme.ink : Theme.soft)
-                        Text(sub).underline(boxHover).font(headFont).foregroundColor(headInk).lineLimit(1)   // Text.underline: macOS 11 (the View one is 13+)
+                        Text(sub).underline(boxHover).font(headFont).foregroundColor(headInk).lineLimit(1).minimumScaleFactor(0.8)   // Text.underline: macOS 11 (the View one is 13+)
                     }
                     .padding(5).contentShape(Rectangle())
                     .onHover { boxHover = $0 }

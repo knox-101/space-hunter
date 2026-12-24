@@ -157,8 +157,8 @@ namespace SpaceHunter
             }
         }
 
-        // From 100 GB up, no decimals: "about 620 GB"
-        static string Round(long b) { return b >= 107374182400L && b < 1073688136909L ? (b / 1073741824.0).ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " GB" : Engine.Fmt(b); }
+        // From 100 GB up (as rounded), no decimals: "about 620 GB"
+        static string Round(long b) { return b >= 107320495309L && b < 1073688136909L ? (b / 1073741824.0).ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " GB" : Engine.Fmt(b); }
 
         // "about": files in use are skipped, and what goes to the Recycle Bin frees nothing yet
         string Says(DiskLine d)

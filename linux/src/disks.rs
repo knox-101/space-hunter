@@ -173,7 +173,7 @@ pub fn lines(d: &Disks, cats: &[Cat], busy: bool) -> (Vec<Line>, u64) {
 pub fn round(b: u64) -> String {
     const GB: f64 = 1073741824.0;
     let g = b as f64 / GB;
-    if g >= 100.0 && g < 999.95 { format!("{:.0} GB", g) } else { fmt(b) }
+    if g >= 99.95 && g < 999.95 { format!("{:.0} GB", g) } else { fmt(b) }
 }
 
 // "about": files in use are skipped, and what goes to the Trash frees nothing yet
