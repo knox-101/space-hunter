@@ -11,6 +11,8 @@ See what a clean would delete before you press Clean.
   and you can untick a single file inside a ticked folder.
 - **Old AI chats are listed by name**, apart from the logs their helpers made, which you'll hardly ever need.
 - **The Recycle Bin / Trash shows what's in it.**
+- **Cleaning is faster.** Several files are deleted at once, and whole folders go to the Recycle Bin / Trash in one move
+  instead of file by file.
 - **Every disk has its own line**, with its free space now and after cleaning. The free-space graph is gone.
 - **Safer:** documents, photos and videos lying loose in Temp are never cleaned, and a file you kept stays kept for the
   whole clean, even if you untick it while the clean runs.
