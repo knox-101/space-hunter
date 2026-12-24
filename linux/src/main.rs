@@ -2,7 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Space Hunter (Linux) - phase 1: the window, the look, the fonts and the disk numbers. Scanning and cleaning come next.
 
+mod chats;
+mod disks;
 mod engine;
+mod inside;
+mod selftest;
+mod trashlist;
 mod storage;
 mod stats;
 mod updater;
@@ -83,7 +88,8 @@ window, .chassis { background: $CHASSIS; }
 .hero-unit { color: #FF5B1F; font-family: "Big Shoulders Display", "Big Shoulders Display Black"; font-weight: 900; font-size: 24pt; }
 .beside { color: #E9E6DF; font-weight: 600; font-size: 10.5pt; }
 .beside-muted { color: #A8A49C; font-weight: 600; font-size: 10.5pt; }
-.disk { color: #B4B1AA; font-size: 11pt; }
+button.beside-btn { background: none; background-image: none; border: none; box-shadow: none; padding: 0; min-height: 0; }
+.beside-link { border-bottom: 1px solid #E9E6DF; }
 .legend { color: #A8A49C; font-weight: 600; font-size: 10.5pt; }
 button.key { background: $KFACE; background-image: none; color: $INK; border: none; border-radius: 4px;
              box-shadow: 0 2px 0 $KSHADOW; font-weight: 600; font-size: 9.75pt; padding: 8px 14px; min-height: 0; }
@@ -110,6 +116,15 @@ button.row-btn.open { background: $SELECTED; }
 .row-name-dim { color: $SOFT; font-size: 10pt; }
 .row-sub { color: $SOFT; font-size: 9pt; }
 .pick-chip { background: $SCREEN; color: #E9E6DF; font-weight: 600; font-size: 8.25pt; padding: 0 6px; border-radius: 3px; }
+.row-plain { color: $MUTED; font-size: 9.75pt; }
+.row-keep { color: $INK; font-weight: 600; font-size: 9.75pt; }
+.row-warn { color: $ODEEP; font-weight: 600; font-size: 9pt; }
+.list-do { color: $INK; font-weight: 600; font-size: 10pt; padding-bottom: 5px; }
+.group-head { color: $MUTED; font-weight: 600; font-size: 9pt; }
+.group-warn { color: $ODEEP; font-weight: 600; font-size: 9pt; }
+.file-name { color: $INK; font-size: 10pt; }
+.file-dim { color: $SOFT; font-size: 10pt; }
+.trash-row { padding: 7px 0; }
 .row-size { color: $INK; font-weight: 600; font-size: 11pt; }
 .chevron { color: $SOFT; font-size: 16pt; }
 .chevron-open { color: $INK; font-size: 16pt; font-weight: 700; }
@@ -118,9 +133,8 @@ checkbutton check { min-width: 17px; min-height: 17px; border-radius: 2px; borde
 checkbutton check:checked, checkbutton check:indeterminate { background: #FF5B1F; border-color: #FF5B1F; color: #1B1B1A; }
 checkbutton.dim check:checked { background: $LINE; border-color: $LINE; }
 checkbutton check:disabled { border-color: $LINE; background: transparent; }
-checkbutton check:checked:disabled { background: $LINE; border-color: $LINE; color: $PANE; }
+checkbutton check:checked:disabled, checkbutton check:indeterminate:disabled { background: $LINE; border-color: $LINE; color: $PANE; }
 .panel { background: $PANE; border-left: 1px solid $LINE; }
-.panel-tag { color: $MUTED; font-weight: 600; font-size: 9.5pt; }
 .panel-title { color: $INK; font-weight: 700; font-size: 14pt; }
 .panel-stats { color: $INK; font-size: 10.5pt; margin-bottom: 6px; }
 .panel-head { color: $MUTED; font-weight: 600; font-size: 10pt; }
@@ -128,8 +142,6 @@ checkbutton check:checked:disabled { background: $LINE; border-color: $LINE; col
 .panel-path { color: $INK; font-size: 9.5pt; }
 .sum-key { color: $MUTED; font-size: 9.5pt; }
 .sum-val { color: $INK; font-size: 9.75pt; }
-.inside-state { color: $MUTED; font-weight: 600; font-size: 9pt; }
-.inside-state.picked { color: $ODEEP; }
 .age-value { color: $INK; font-weight: 600; font-size: 13pt; }
 .confirm-title { color: $INK; font-weight: 700; font-size: 17pt; margin-bottom: 4px; }
 .confirm-head { color: $MUTED; font-weight: 700; font-size: 9.5pt; }
@@ -331,6 +343,8 @@ fn main() -> glib::ExitCode {
         println!("{}", if ok { "SIGNATURE OK" } else { "SIGNATURE BAD" });
         return glib::ExitCode::from(if ok { 0 } else { 1 });
     }
+    // test hook: check the lists, piles, disks and safety rules on throwaway files; 1 = something is wrong
+    if args.iter().any(|a| a == "--test-logic") { return glib::ExitCode::from(if selftest::run() { 0 } else { 1 }); }
     // the password helper (started by pkexec as root): cleans the named system items, then exits
     if let Some(i) = args.iter().position(|a| a == "--clean-system") {
         return glib::ExitCode::from(engine::clean_system(args.get(i + 1).map(|s| s.as_str()).unwrap_or("")));
@@ -363,7 +377,7 @@ fn main() -> glib::ExitCode {
             is_custom: false, default_age: engine::DAY, age_minutes: engine::DAY, last_age: engine::DAY, checked: true, files: 0, bytes: 0,
             scanned: false, blocked: false, short: String::new(), what: String::new(), deletes: String::new(),
             safe_text: String::new(), after: String::new(),
-            picks: Default::default(), pick_files: 0, pick_bytes: None,
+            ..Default::default()
         };
         if !picks.is_empty() { c.checked = false; c.picks = picks.into_iter().collect(); }
         let mut m = engine::Counter::default();
@@ -384,6 +398,9 @@ fn main() -> glib::ExitCode {
     app.connect_startup(|_| theme::init());
     let opts = ui::Opts {
         open: args.iter().position(|a| a == "--open").and_then(|i| args.get(i + 1)).cloned(),
+        part: args.iter().position(|a| a == "--part").and_then(|i| args.get(i + 1)).cloned(),
+        into: args.iter().position(|a| a == "--into").and_then(|i| args.get(i + 1)).cloned(),
+        disks: args.iter().position(|a| a == "--disks").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(0),
         confirm: args.iter().any(|a| a == "--confirm"),
         progress_dir: args.iter().position(|a| a == "--test-progress").and_then(|i| args.get(i + 1)).cloned(),
         storage: args.iter().position(|a| a == "--storage").and_then(|i| args.get(i + 1)).cloned(),

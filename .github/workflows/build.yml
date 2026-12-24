@@ -189,6 +189,9 @@ jobs:
           echo "-- what this machine has"
           "$BIN" --report
           rm -rf "$T"
+      - name: Test the file lists, chats and disks (throwaway folders)
+        working-directory: linux
+        run: ./target/release/space-hunter --test-logic
       - name: Launch it on a virtual screen and take screenshots
         working-directory: linux
         env:
@@ -211,6 +214,16 @@ jobs:
           shot main
           shot panel --open temp
           shot confirm --confirm
+          shot folder --open temp --into fold:0
+          shot disks --disks 3
+          # made-up old chats
+          for c in "Plan the spring launch:Marketing:9" "Fix the checkout page:Shop:6" "Weekend trip budget:Home:4"; do
+            IFS=: read -r title dir mb <<< "$c"; id=$(cat /proc/sys/kernel/random/uuid); d="$HOME/.claude/projects/-home-sam-$dir"; mkdir -p "$d/$id/subagents"
+            printf '{"type":"user","cwd":"/home/sam/%s","message":{"content":"%s"}}\n' "$dir" "$title" > "$d/$id.jsonl"
+            truncate -s "${mb}M" "$d/$id.jsonl"; head -c "$((mb * 3000000))" /dev/zero > "$d/$id/subagents/agent-1.jsonl"
+          done
+          find "$HOME/.claude" -type f -exec touch -d '60 days ago' {} +
+          shot chats --open transcripts
           shot cleaning --test-progress "$HOME/sh-shot"
           shot guide --guide 1
           shot storage --storage "$HOME"

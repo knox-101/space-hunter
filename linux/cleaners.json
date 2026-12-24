@@ -6,9 +6,20 @@
       "paths": ["/tmp", "/var/tmp"],
       "short": "Apps recreate what they need",
       "what": "Scratch files that apps, installers and AI agents such as Claude Code or Codex leave in /tmp and /var/tmp.",
-      "deletes": "Your own files there that haven't changed for a day. Other users' and the system's files are never touched.",
+      "deletes": "Your own files there that haven't changed for a day. Other users' and the system's files are never touched. Documents, photos and videos lying directly in them are left alone; ones inside their folders are not.",
       "safe": "Yes. Files changed within the last day are left alone, so running apps keep theirs.",
-      "after": "Apps recreate what they need. Many systems also clear /tmp on restart."
+      "after": "Apps recreate what they need. Many systems also clear /tmp on restart.",
+      "plain": "Files apps made while working and left behind.",
+      "keep": "Safe to delete. Apps make new ones when they need them.",
+      "ownFilesStay": true,
+      "titles": [
+        "playwright-artifacts-*|Test browser leftovers", "playwright_*dev_profile-*|Test browser leftovers", "puppeteer_dev_*|Test browser leftovers",
+        "scoped_dir*|Browser leftovers", ".org.chromium.*|Browser leftovers", ".com.google.Chrome.*|Browser leftovers",
+        "claude|Claude Code's working files", "claude-#|Claude Code's working files", "claude-*-cwd|Claude Code's working files", "codex|Codex's working files", "codex-*|Codex's working files",
+        "node-compile-cache|Node.js cache", "npm-#-*|npm leftovers", "pip-install-*|Python installer leftovers", "pip-unpack-*|Python installer leftovers",
+        "pip-build-*|Python installer leftovers", "pip-req-*|Python installer leftovers", "pip-ephem-*|Python installer leftovers",
+        "_MEI*|An app unpacked to run", "vscode-*|Code editor leftovers", "*.log|App log", "*.dmp|Crash report", "tmp????????|Unnamed temporary files", "tmp.??????????|Unnamed temporary files", "*.tmp|Unnamed temporary file"
+      ]
     },
     {
       "id": "thumbs", "name": "Thumbnail cache", "level": "safe", "age": "0",
@@ -107,7 +118,8 @@
       "what": "Files you moved to the Trash from your file manager.",
       "deletes": "Everything in your Trash.",
       "safe": "Only if you're sure; this is permanent.",
-      "after": "Nothing can be restored."
+      "after": "Nothing can be restored.",
+      "keep": "Doesn't come back. Look through the Trash first."
     },
     {
       "id": "journal", "name": "System logs older than 2 weeks", "level": "review", "kind": "journal", "age": "14d", "admin": true,
@@ -129,12 +141,15 @@
     },
     {
       "id": "hf", "name": "Downloaded AI models", "level": "review", "age": "0",
-      "paths": ["~/.cache/huggingface", "~/.cache/torch", "~/.ollama/models"],
+      "paths": ["~/.cache/huggingface", "~/.cache/torch", "~/.ollama/models", "$MOVED_HF/hub"],
       "short": "Models re-download when used",
       "what": "AI models and datasets downloaded by Python tools (Hugging Face, PyTorch) and Ollama. Some are many GB each.",
       "deletes": "Everything in those model folders.",
       "safe": "Only if you don't need them offline.",
-      "after": "Scripts and Ollama download them again."
+      "after": "Scripts and Ollama download them again.",
+      "plain": "AI models and data that Python tools and Ollama downloaded.",
+      "keep": "Fine to delete, unless you need them offline. Models you made yourself in Ollama won't come back.",
+      "names": { "hub": "Downloaded models and data|Open it to see each one", "xet": "Download cache" }
     },
     {
       "id": "codex", "name": "AI tool runtimes (e.g. Codex)", "level": "review", "age": "0",
@@ -143,7 +158,9 @@
       "what": "Runtimes and browsers that command-line AI tools such as Codex and Playwright download for themselves.",
       "deletes": "Those folders.",
       "safe": "Yes.",
-      "after": "The tool's next run is slower."
+      "after": "The tool's next run is slower.",
+      "plain": "Extra programs that AI tools such as Codex downloaded.",
+      "keep": "Comes back by itself when the tool needs it."
     },
     {
       "id": "cargo", "name": "Rust (Cargo) downloads", "level": "review", "age": "0",
@@ -152,7 +169,9 @@
       "what": "Cargo keeps every crate it downloaded, both packed and unpacked.",
       "deletes": "The registry cache, unpacked sources and git checkouts. Installed tools in ~/.cargo/bin are kept.",
       "safe": "Yes.",
-      "after": "The next build downloads crates again and needs internet."
+      "after": "The next build downloads crates again and needs internet.",
+      "plain": "Downloads for Rust projects.",
+      "keep": "Comes back by itself on the next build."
     },
     {
       "id": "jvm", "name": "Gradle and Maven downloads", "level": "review", "age": "0",
@@ -161,16 +180,20 @@
       "what": "Java and Android build tools keep every library they downloaded.",
       "deletes": "Gradle's caches and Maven's repository.",
       "safe": "Yes.",
-      "after": "The next build downloads libraries again and needs internet."
+      "after": "The next build downloads libraries again and needs internet.",
+      "plain": "Downloads for Android and Java projects.",
+      "keep": "Comes back by itself, but the next build is slow. Keep it if you installed your own libraries here."
     },
     {
-      "id": "transcripts", "name": "Old AI agent chat history (Claude Code, Codex)", "level": "caution", "age": "14d",
-      "paths": ["~/.claude/projects", "~/.claude/file-history", "~/.codex/sessions"], "exclude": ["memory"],
-      "short": "Those chats can't be resumed; memory kept",
+      "id": "transcripts", "name": "Old AI chats (Claude Code, Codex)", "level": "caution", "age": "14d",
+      "paths": ["~/.claude/projects", "~/.claude/file-history", "~/.codex/sessions", "$MOVED_CLAUDE/projects", "$MOVED_CLAUDE/file-history", "$MOVED_CODEX/sessions"], "exclude": ["memory"], "view": "chats",
+      "short": "Once deleted, you can't reopen them",
       "what": "AI coding agents such as Claude Code (~/.claude) and Codex (~/.codex) save every conversation, sub-tasks and big tool outputs, plus checkpoints for undo.",
       "deletes": "Conversation and checkpoint files not changed within the age you set. Agents' memory folders (such as Claude's memory) are always skipped.",
       "safe": "Only for conversations you'll never reopen. Recent ones are protected by the age rule.",
-      "after": "Those conversations can't be resumed or rewound."
+      "after": "Those conversations can't be resumed or rewound.",
+      "plain": "Conversations saved by Claude Code and Codex.",
+      "keep": "Check first. Once deleted, they're gone."
     },
     {
       "id": "downloads", "name": "Old installers & archives in Downloads", "level": "caution", "age": "30d",
@@ -179,7 +202,9 @@
       "what": "Packages, AppImages, disk images and archives that pile up in Downloads after you've installed or unpacked them.",
       "deletes": "Only .deb, .rpm, .AppImage, .iso, .zip, .tar.gz and similar files sitting directly in Downloads, untouched for the age you set (30 days by default). Sub-folders and every other file type are never touched.",
       "safe": "Usually. Check the folder first if you keep installers you can't download again.",
-      "after": "You'd need to download those installers again."
+      "after": "You'd need to download those installers again.",
+      "plain": "Setup files and zips left in your Downloads folder.",
+      "keep": "Check first. Keep any zip you have no other copy of."
     }
   ]
 }

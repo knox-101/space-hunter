@@ -39,7 +39,7 @@ adding items for niche apps never clutters the list for anyone else.
 | `exclude` | no | Folder names that are never entered (an AI agent's `memory`). |
 | `extensions` | no | Only files with these extensions (Windows `".zip"`, Mac `"zip"`). |
 | `topLevelOnly` | no | Only files directly in the folder; sub-folders are never touched. |
-| `ownFilesStay` | no | Windows. Documents, photos and videos lying directly in the folder are never cleaned. |
+| `ownFilesStay` | no | Documents, photos and videos lying directly in the folder are never cleaned. |
 | `short` | yes | One line under the row: what happens if it's cleared. |
 | `note` | no | Windows only: a two-to-four-word label. |
 | `what`, `deletes`, `safe`, `after` | yes | The item's panel. Answer: what is it? What exactly gets deleted? Is it safe? What happens afterwards? Plain words, no fear language. |
