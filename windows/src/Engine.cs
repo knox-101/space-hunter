@@ -412,6 +412,7 @@ namespace SpaceHunter
             if (c.Refused != null) return;   // the safety rules refuse it now
             if (delete && c.Partial) { ProcessPicks(c, true, cnt); return; }   // only what you picked
             var bin = delete && c.Recycle ? new RecycleBatch(cnt) : null;
+            delNow = delete && bin == null && !c.ByChat ? new DeleteBatch(cnt) : null; if (bin != null) bin.InOrder = c.ByChat;   // a chat goes before its name file
             skipNow = c.KeptNow();   // what you unticked under "What's inside" (or inside a folder you added)
             touchedNow = new HashSet<string>(StringComparer.OrdinalIgnoreCase);   // folders this clean takes files out of
             foreach (var root in c.Roots)
@@ -421,7 +422,7 @@ namespace SpaceHunter
                 {
                     var fi = new FileInfo(root);
                     if ((fi.Attributes & FileAttributes.ReparsePoint) == 0) Handle(Item.Of(fi), cutoff, delete, cnt, bin);
-                    if (bin != null) bin.Flush();
+                    FlushAll(bin);
                     continue;
                 }
                 if (!Directory.Exists(root) || !Allowed(c, root)) continue;
@@ -436,14 +437,13 @@ namespace SpaceHunter
                 {
                     FileInfo[] files; try { files = rd.GetFiles(); } catch { files = new FileInfo[0]; }
                     foreach (var f in files) { if (cnt.Cancel) break; if ((f.Attributes & FileAttributes.ReparsePoint) == 0) { var it = Item.Of(f); if (it != null) each(it); } }
-                    if (bin != null) bin.Flush();
+                    FlushAll(bin);
                 }
                 else if (c.Kind == Kind.Contents && !delete)
                     WalkWide(rd.FullName, wanted, cutoff, cnt, exclude);
                 else if (c.Kind == Kind.Contents)
                 {
-                    Walk(rd.FullName, each, cnt, exclude);
-                    if (bin != null) bin.Flush();
+                    Clear(rd.FullName, false, wanted, cutoff, cnt, bin, exclude);
                     if (delete) RemoveEmptyDirs(rd, true, exclude, cutoff);
                 }
                 else
@@ -463,13 +463,12 @@ namespace SpaceHunter
                             continue;
                         }
                         if (Newest(s, cnt) >= cutoff) continue;
-                        Walk(s.FullName, f => Handle(f, DateTime.MaxValue, delete, cnt, bin), cnt, exclude);
-                        if (bin != null) bin.Flush();
+                        Clear(s.FullName, true, f => true, DateTime.MaxValue, cnt, bin, exclude);
                         if (delete) RemoveEmptyDirs(s, false, exclude, DateTime.MaxValue);   // the whole old session folder goes
                     }
                 }
             }
-            if (bin != null) bin.Flush();
+            FlushAll(bin);
         }
 
         // The files and folders picked by hand in an unticked item: each one is cleaned whole, whatever its age. Only picks
@@ -484,6 +483,7 @@ namespace SpaceHunter
                          .Where(p => !picks.Any(q => q != p && p.StartsWith(q + "\\", StringComparison.OrdinalIgnoreCase))).ToList();   // a pick inside a picked folder is covered
             var exclude = new HashSet<string>(c.ExcludeDirs, StringComparer.OrdinalIgnoreCase);
             var bin = delete && c.Recycle ? new RecycleBatch(cnt) : null;
+            delNow = delete && bin == null && !c.ByChat ? new DeleteBatch(cnt) : null; if (bin != null) bin.InOrder = c.ByChat;   // a chat goes before its name file
             skipNow = c.KeptNow();
             touchedNow = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var ext = c.Extensions;
@@ -496,8 +496,9 @@ namespace SpaceHunter
                     if (cnt.Cancel) break;
                     if (!IsSafeRoot(root) || Keep.IsKept(root)) continue;
                     var rd = new DirectoryInfo(root); if ((rd.Attributes & FileAttributes.ReparsePoint) != 0) continue;
-                    Walk(rd.FullName, f => { if (Chats.Picked(f.Path, all) && !Chats.IsNameOfLiveChat(f)) Handle(f, cutoff, delete, cnt, bin); }, cnt, exclude);
-                    if (bin != null) bin.Flush();
+                    Func<Item, bool> picked = f => Chats.Picked(f.Path, all) && !Chats.IsNameOfLiveChat(f);
+                    if (delete) Clear(rd.FullName, false, picked, cutoff, cnt, bin, exclude);
+                    else Walk(rd.FullName, f => { if (picked(f)) Handle(f, cutoff, false, cnt, null); }, cnt, exclude);
                     if (delete) RemoveEmptyDirs(rd, true, exclude, DateTime.MinValue);   // only folders this clean emptied
                 }
                 return;
@@ -516,13 +517,14 @@ namespace SpaceHunter
                     }
                     var di = new DirectoryInfo(p);
                     if (!di.Exists || (di.Attributes & FileAttributes.ReparsePoint) != 0 || c.TopLevelOnly || exclude.Contains(di.Name)) continue;
-                    Walk(di.FullName, f => { if (ext == null || ext.Contains(f.Extension)) Handle(f, DateTime.MaxValue, delete, cnt, bin); }, cnt, exclude);
-                    if (bin != null) bin.Flush();
+                    Func<Item, bool> kind = f => ext == null || ext.Contains(f.Extension);
+                    if (delete) Clear(di.FullName, true, kind, DateTime.MaxValue, cnt, bin, exclude);
+                    else Walk(di.FullName, f => { if (kind(f)) Handle(f, DateTime.MaxValue, false, cnt, null); }, cnt, exclude);
                     if (delete) RemoveEmptyDirs(di, false, exclude, DateTime.MaxValue);   // the picked folder goes too, once empty
                 }
                 catch { cnt.Skipped++; }
             }
-            if (bin != null) bin.Flush();
+            FlushAll(bin);
         }
 
         static Counter Measure(Category c)
@@ -570,9 +572,81 @@ namespace SpaceHunter
             cnt.Current = f.Path;
             if (touchedNow != null) touchedNow.Add(f.DirectoryName);
             if (bin != null) { bin.Add(f.Path, len); return; }
-            bool ok = TryDelete(f);
-            if (ok) { cnt.Files++; cnt.Bytes += len; } else cnt.Skipped++;
-            if (cnt.OnItem != null) cnt.OnItem(f.Path, len, ok);
+            if (delNow != null) { delNow.Add(f); return; }
+            Gone(f, TryDelete(f), cnt);
+        }
+        static void Gone(Item f, bool ok, Counter cnt)
+        {
+            lock (cnt) { if (ok) { cnt.Files++; cnt.Bytes += f.Length; } else cnt.Skipped++; }
+            if (cnt.OnItem != null) cnt.OnItem(f.Path, f.Length, ok);
+        }
+
+        // Deletes several files at once: Windows spends most of the time waiting on each one. Everything is decided before
+        // a file gets here. Flush waits for the last one.
+        [ThreadStatic] static DeleteBatch delNow;
+        class DeleteBatch
+        {
+            readonly Counter cnt; readonly List<Task> running = new List<Task>(); List<Item> next = new List<Item>();
+            static readonly int Workers = Math.Max(2, Math.Min(8, Environment.ProcessorCount));
+            public DeleteBatch(Counter c) { cnt = c; }
+            public void Add(Item f) { next.Add(f); if (next.Count >= 32) Send(); }
+            void Send()
+            {
+                if (next.Count == 0) return;
+                var now = next; next = new List<Item>();
+                running.RemoveAll(t => t.IsCompleted); if (running.Count >= Workers) Task.WaitAny(running.ToArray());
+                running.Add(Task.Factory.StartNew(() => { foreach (var f in now) { if (cnt.Cancel) return; bool ok; try { ok = TryDelete(f); } catch { ok = false; } if (ok) Gone(f, true, cnt); else lock (again) again.Add(f); } }));
+            }
+            readonly List<Item> again = new List<Item>();   // busy for a moment (a virus scan, say): tried once more at the end
+            public void Flush()
+            {
+                Send(); Task.WaitAll(running.ToArray()); running.Clear();
+                foreach (var f in again) { if (cnt.Cancel) break; Gone(f, TryDelete(f), cnt); }
+                again.Clear();
+            }
+        }
+        static void FlushAll(RecycleBatch bin) { if (bin != null) bin.Flush(); if (delNow != null) delNow.Flush(); }
+
+        // To the Recycle Bin: a folder that goes whole is moved as one, which is far quicker than file by file (and can be
+        // put back as one). Whole means nothing in it stays: no file that's kept, too new or not part of the item, no link.
+        class Bundle { public string Path; public long Bytes, Files; public bool Whole = true; public List<Item> Loose = new List<Item>(); public List<Bundle> Subs = new List<Bundle>(); }
+        static Bundle Look(string dir, Func<Item, bool> wanted, DateTime cutoff, Counter cnt, HashSet<string> exclude)
+        {
+            var b = new Bundle { Path = dir }; var files = new List<Item>(); var subs = new List<string>();
+            b.Whole = ListDir(dir, files, subs, exclude) && dir.Length < 248 && !Custom.HasSkippedInside(dir, skipNow);
+            foreach (var f in files)
+            {
+                if (cnt.Cancel) { b.Whole = false; return b; }
+                if (wanted(f) && f.Age < cutoff && !Custom.IsSkipped(f.Path, skipNow) && !Keep.IsKept(f.Path)) { b.Bytes += f.Length; b.Files++; if (f.Path.Length >= 260) b.Whole = false; }
+                else b.Whole = false;
+                b.Loose.Add(f);
+            }
+            foreach (var sub in subs)
+            {
+                if (cnt.Cancel || Keep.IsKept(sub) || Custom.IsSkipped(sub, skipNow)) { b.Whole = false; continue; }
+                var k = Look(sub, wanted, cutoff, cnt, exclude); b.Subs.Add(k); b.Bytes += k.Bytes; b.Files += k.Files; if (!k.Whole) b.Whole = false;
+            }
+            if (files.Count == 0 && subs.Count == 0) try { if (AgeTime(new DirectoryInfo(Long(dir))) >= cutoff) b.Whole = false; } catch { b.Whole = false; }   // an empty folder made a moment ago stays
+            return b;
+        }
+        static void Bin(Bundle b, bool itself, Func<Item, bool> wanted, DateTime cutoff, Counter cnt, RecycleBatch bin)
+        {
+            if (cnt.Cancel) return;
+            if (itself && b.Whole && b.Files > 1 && bin.AddFolder(b.Path, b.Bytes, b.Files, () => BinInside(b, wanted, cutoff, cnt, bin))) { if (touchedNow != null) touchedNow.Add(Path.GetDirectoryName(b.Path)); return; }
+            BinInside(b, wanted, cutoff, cnt, bin);
+        }
+        static void BinInside(Bundle b, Func<Item, bool> wanted, DateTime cutoff, Counter cnt, RecycleBatch bin)
+        {
+            foreach (var f in b.Loose) { if (cnt.Cancel) return; try { if (wanted(f)) Handle(f, cutoff, true, cnt, bin); } catch { lock (cnt) cnt.Skipped++; } }
+            if (bin.InOrder) bin.Flush();
+            foreach (var k in b.Subs) Bin(k, true, wanted, cutoff, cnt, bin);
+        }
+        // Cleans one folder: to the bin by whole folders where it can, or file by file.
+        static void Clear(string dir, bool itself, Func<Item, bool> wanted, DateTime cutoff, Counter cnt, RecycleBatch bin, HashSet<string> exclude)
+        {
+            if (bin != null) Bin(Look(dir, wanted, cutoff, cnt, exclude), itself, wanted, cutoff, cnt, bin);
+            else Walk(dir, f => { if (wanted(f)) Handle(f, cutoff, true, cnt, null); }, cnt, exclude);
+            FlushAll(bin);
         }
 
         static bool TryDelete(Item f)
@@ -685,12 +759,14 @@ namespace SpaceHunter
         }
 
         // One folder's files and sub-folders, from Windows' folder listing (links left out)
-        static void ListDir(string dir, List<Item> files, List<string> subs, HashSet<string> exclude)
+        // False when something in it was left out (a link, a folder never entered) or it couldn't be read.
+        static bool ListDir(string dir, List<Item> files, List<string> subs, HashSet<string> exclude)
         {
             string p = Plain(dir).TrimEnd('\\') + "\\";
             WIN32_FIND_DATAW d;
             IntPtr h = FindFirstFileExW(Long(p) + "*", 1 /* basic */, out d, 0, IntPtr.Zero, 2 /* large fetch */);
-            if (h == new IntPtr(-1)) return;
+            if (h == new IntPtr(-1)) return false;
+            bool all = true;
             try
             {
                 do
@@ -698,13 +774,14 @@ namespace SpaceHunter
                     string name = d.cFileName;
                     if (name == "." || name == "..") continue;
                     var attr = (FileAttributes)d.dwFileAttributes;
-                    if ((attr & FileAttributes.ReparsePoint) != 0) continue;
-                    if ((attr & FileAttributes.Directory) != 0) { if (!exclude.Contains(name)) subs.Add(p + name); continue; }
+                    if ((attr & FileAttributes.ReparsePoint) != 0) { all = false; continue; }
+                    if ((attr & FileAttributes.Directory) != 0) { if (!exclude.Contains(name)) subs.Add(p + name); else all = false; continue; }
                     files.Add(new Item { Path = p + name, Name = name, Attr = attr, Length = ((long)d.nFileSizeHigh << 32) | d.nFileSizeLow,
                                          Write = Time(d.ftLastWriteTime), Created = Time(d.ftCreationTime) });
                 } while (FindNextFileW(h, out d));
             }
             finally { FindClose(h); }
+            return all;
         }
 
         // A file's age: the newer of "last changed" and "arrived here" (copying or unzipping sets a new creation time), so
@@ -900,20 +977,22 @@ namespace SpaceHunter
                 {
                     string dir = drive.RootDirectory.FullName.TrimEnd('\\') + @"\$Recycle.Bin\" + sid;
                     string[] infos; try { infos = Directory.GetFiles(dir, "$I*"); } catch { continue; }
-                    foreach (var info in infos)
+                    Parallel.ForEach(infos, new ParallelOptions { MaxDegreeOfParallelism = 6 }, info =>
                     {
                         if (cnt.Cancel) return;
                         try
                         {
                             string data = Path.Combine(dir, "$R" + Path.GetFileName(info).Substring(2));
                             string was = BinName(info) ?? "a deleted item";
-                            if (onlyUnder != null && !was.StartsWith(onlyUnder, StringComparison.OrdinalIgnoreCase)) continue;
+                            if (onlyUnder != null && !was.StartsWith(onlyUnder, StringComparison.OrdinalIgnoreCase)) return;
                             cnt.Current = "Emptying the Recycle Bin: " + was;
-                            long b0 = cnt.Bytes; bool gone;
+                            long freed = 0; bool gone;
                             var attr = File.GetAttributes(data);   // throws if it's already gone: then only its name card goes
                             if ((attr & FileAttributes.Directory) != 0 && (attr & FileAttributes.ReparsePoint) == 0)
                             {
-                                Walk(data, f => { if (TryDelete(f)) { cnt.Files++; cnt.Bytes += f.Length; } }, cnt, none);
+                                var inside = new List<Item>(); Walk(data, f => inside.Add(f), cnt, none);
+                                Parallel.ForEach(inside, new ParallelOptions { MaxDegreeOfParallelism = 6 }, f => { if (!cnt.Cancel && TryDelete(f)) lock (cnt) { cnt.Files++; cnt.Bytes += f.Length; freed += f.Length; } });
+                                if (cnt.Cancel) return;
                                 try { Directory.Delete(Long(data), true); } catch { }   // the emptied folders (links are removed, never followed)
                                 gone = !Directory.Exists(data);
                             }
@@ -922,14 +1001,14 @@ namespace SpaceHunter
                             {
                                 var it = new Item { Path = data, Attr = attr, Length = new FileInfo(data).Length };
                                 gone = TryDelete(it);
-                                if (gone) { cnt.Files++; cnt.Bytes += it.Length; }
+                                if (gone) lock (cnt) { cnt.Files++; cnt.Bytes += it.Length; freed = it.Length; }
                             }
                             if (gone) { try { File.Delete(info); } catch { } }
-                            if (cnt.OnItem != null) cnt.OnItem("Recycle Bin: " + was, cnt.Bytes - b0, gone);
+                            if (cnt.OnItem != null) cnt.OnItem("Recycle Bin: " + was, freed, gone);
                         }
                         catch (FileNotFoundException) { if (onlyUnder == null) try { File.Delete(info); } catch { } }   // a name card with nothing behind it
                         catch { }
-                    }
+                    });
                 }
             // anything left: Windows' own call, counted from before and after
             var left = new SHQUERYRBINFO(); left.cbSize = Marshal.SizeOf(typeof(SHQUERYRBINFO));
@@ -969,7 +1048,9 @@ namespace SpaceHunter
     class RecycleBatch
     {
         readonly Counter cnt;
-        readonly List<KeyValuePair<string, long>> pending = new List<KeyValuePair<string, long>>();
+        class One { public string Path; public long Size, Files = 1; public Action Else; }   // Else: a folder that can't go as one
+        readonly List<One> pending = new List<One>();
+        public bool InOrder;
         public RecycleBatch(Counter c) { cnt = c; }
 
         // removable and network drives have no Recycle Bin: Windows would delete for good without asking, so keep them
@@ -1007,31 +1088,52 @@ namespace SpaceHunter
                 if (cnt.OnNote != null) cnt.OnNote("kept, too big for the Recycle Bin (" + Engine.Fmt(size) + "): " + path);
                 return;
             }
-            pending.Add(new KeyValuePair<string, long>(path, size));
+            pending.Add(new One { Path = path, Size = size });
             if (pending.Count >= batch) Flush();
         }
 
-        // the first batch is small, so the count moves at once; each one after is twice as big, up to 200 (one shell call
-        // per batch: big batches are faster in all, small ones show progress sooner)
+        // A whole folder as one item. False: not possible as one. If something in it turns out to be open, instead runs.
+        public bool AddFolder(string path, long size, long files, Action instead)
+        {
+            if (path.Length >= 248 || !HasBin(path) || size > Engine.BinLimit(path)) return false;
+            pending.Add(new One { Path = path, Size = size, Files = files, Else = instead });
+            if (pending.Count >= batch) Flush();
+            return true;
+        }
+
+        // the first batch is small, so the count moves at once; each one after is bigger
         int batch = 16;
 
         public void Flush()
         {
             if (pending.Count == 0) return;
-            batch = Math.Min(200, batch * 2);
             var now = pending.ToList(); pending.Clear();
-            if (Shell(now.Select(p => p.Key)))
-            {
-                foreach (var p in now) Done(p, !File.Exists(p.Key));
-                return;
-            }
-            foreach (var p in now) Done(p, Shell(new[] { p.Key }) && !File.Exists(p.Key));   // one by one, so one locked file doesn't stop the rest
+            var opened = new List<One>();
+            var took = System.Diagnostics.Stopwatch.StartNew();
+            Send(now, opened);
+            batch = took.ElapsedMilliseconds < 700 ? Math.Max(batch, Math.Min(200, batch * 2)) : Math.Min(4000, batch * 4);   // a full bin makes every call slow: fewer, bigger ones
+            foreach (var o in opened) o.Else();
+            Flush();   // what those folders held
         }
 
-        void Done(KeyValuePair<string, long> p, bool ok)
+        // Each call to Windows is slow to start, so a file in use must not send the rest one by one: only what is still
+        // there is tried again, the first of it (the likely cause) on its own.
+        void Send(List<One> now, List<One> opened)
         {
-            if (ok) { cnt.Files++; cnt.Recycled++; cnt.RecycledBytes += p.Value; } else cnt.Skipped++;
-            if (cnt.OnItem != null) cnt.OnItem(p.Key, ok ? -p.Value - 1 : p.Value, ok);   // negative size = went to the bin
+            if (now.Count == 0 || cnt.Cancel) return;
+            cnt.Current = now[0].Path;
+            bool ok = Shell(now.Select(o => o.Path));
+            var left = now.Where(o => o.Else != null ? Directory.Exists(o.Path) : File.Exists(o.Path)).ToList();
+            foreach (var o in now.Except(left)) Done(o, true);
+            if (ok || now.Count == 1) { foreach (var o in left) if (o.Else != null) opened.Add(o); else Done(o, false); return; }
+            int cut = left.Count < now.Count ? 1 : left.Count / 2;
+            Send(left.Take(cut).ToList(), opened); Send(left.Skip(cut).ToList(), opened);
+        }
+
+        void Done(One o, bool ok)
+        {
+            if (ok) { cnt.Files += o.Files; cnt.Recycled += o.Files; cnt.RecycledBytes += o.Size; } else cnt.Skipped++;
+            if (cnt.OnItem != null) cnt.OnItem(o.Else != null ? o.Path + "\\ (" + o.Files.ToString("N0") + " files)" : o.Path, ok ? -o.Size - 1 : o.Size, ok);   // negative size = went to the bin
         }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -1181,6 +1283,7 @@ namespace SpaceHunter
             }
             return false;
         }
+        public static bool HasSkippedInside(string dir, HashSet<string> set) { string d = Engine.Plain(dir).TrimEnd('\\') + "\\"; return set != null && set.Any(k => k.StartsWith(d, StringComparison.OrdinalIgnoreCase)) || Keep.HasKeptInside(dir); }
         public static void SetSkipped(string path, bool skipped)
         {
             path = path.TrimEnd('\\');

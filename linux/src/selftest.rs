@@ -12,6 +12,8 @@ use std::collections::HashMap;
 use std::ffi::CString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 fn put(p: &Path, text: &str, days_old: i64) {
     if let Some(d) = p.parent() { let _ = fs::create_dir_all(d); }
@@ -182,5 +184,93 @@ fn checks(home: &Path, claude: &Path) -> bool {
     let mut c = cat(&t.join("files"), false);
     c.kind = Kind::Trash; c.picks.insert(t.join("files/a.txt"));
     check("nothing in the Trash can be picked", measure(&c).files == 0);
+    cleaning(home, &check);
     good.get()
+}
+
+// Clean, and say what happened to each thing: its name, and whether it went to the Trash.
+fn watched(c: &Cat, to_trash: bool, stop_at_first: bool) -> (Counter, Vec<String>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (s2, stop2) = (seen.clone(), stop.clone());
+    let mut n = Counter { cancel: Some(stop), ..Default::default() };
+    n.on_item = Some(Box::new(move |p: &Path, _: u64, ok: bool, _: bool| {
+        if ok { if let Ok(mut v) = s2.lock() { v.push(p.to_string_lossy().to_string()); } }
+        if stop_at_first { stop2.store(true, Ordering::Relaxed); }
+    }));
+    engine::process(c, true, to_trash, &mut n);
+    let v = seen.lock().map(|v| v.clone()).unwrap_or_default();
+    (n, v)
+}
+
+// Both ways of cleaning. The Trash used here is the throwaway home's own, removed with it.
+fn cleaning(home: &Path, check: &dyn Fn(&str, bool)) {
+    let bin = home.join(".local/share/Trash/files");
+    if !gtk::glib::user_data_dir().starts_with(home) { check("the test has a Trash of its own", false); return; }
+    let exists = |p: PathBuf| fs::symlink_metadata(p).is_ok();
+    put(&home.join("w/outside"), "x", 5);
+    for (way, to_trash) in [("deleted", false), ("to the Trash", true)] {
+        let r = home.join(if to_trash { "w/trashed" } else { "w/deleted" });
+        for f in ["whole/a", "whole/b", "whole/sub/c", "part/old", "kept/x", "kept/y", "out/memory/m", "out/o", "linked/z", "holds/p", "holds/q"] { put(&r.join(f), f, 5); }
+        put(&r.join("part/new"), "x", 0);
+        let _ = fs::create_dir_all(r.join("holds/fresh"));
+        let _ = std::os::unix::fs::symlink(home.join("w/outside"), r.join("linked/l"));
+        custom::set_skipped(&r.join("kept/x").to_string_lossy(), true);
+        let mut c = cat(&r, true);
+        c.age_minutes = DAY;
+        c.exclude.insert("memory".into());
+        let m = measure(&c);
+        let (n, seen) = watched(&c, to_trash, false);
+        check(&format!("{}: what should stay stays", way), ["part/new", "kept/x", "out/memory/m", "linked/l", "holds/fresh"].iter().all(|f| exists(r.join(f))) && exists(home.join("w/outside")));
+        check(&format!("{}: the rest goes", way), ["whole", "part/old", "kept/y", "out/o", "linked/z", "holds/p", "holds/q"].iter().all(|f| !exists(r.join(f))));
+        check(&format!("{}: as much as was measured", way), m.files == 9 && n.files == 9 && m.bytes == if to_trash { n.trashed } else { n.bytes });
+        if to_trash {
+            check("a whole folder is moved as one", seen.iter().any(|s| s.ends_with("/whole/ (3 files)")) && bin.join("whole/sub/c").exists());
+            check("a folder with something to keep isn't", !exists(bin.join("holds")) && !exists(bin.join("linked")) && !exists(bin.join("kept")));
+        }
+    }
+
+    // hand picks and session folders are moved as one too
+    let r = home.join("w/picked");
+    for f in ["choice/a", "choice/b", "other/a"] { put(&r.join(f), f, 0); }
+    let mut c = cat(&r, false);
+    c.picks.insert(r.join("choice"));
+    let (n, seen) = watched(&c, true, false);
+    check("a picked folder is moved as one", n.files == 2 && seen.len() == 1 && bin.join("choice/b").exists() && r.join("other/a").exists());
+    let r = home.join("w/sessions");
+    for f in ["session/a", "session/b"] { put(&r.join(f), f, 5); }
+    let mut c = cat(&r, true);
+    c.kind = Kind::Subfolders;
+    let (n, seen) = watched(&c, true, false);
+    check("a session folder is moved as one", n.files == 2 && seen.len() == 1 && bin.join("session/b").exists() && r.exists());
+
+    // a chat goes before its name; a chat that stays keeps its name
+    for (way, to_trash) in [("deleted", false), ("to the Trash", true)] {
+        let r = home.join(if to_trash { "w/chats-t" } else { "w/chats-d" });
+        for id in ["goes", "stays"] { for f in [".jsonl", "/custom-title.json", "/tool-results/1"] { put(&r.join(format!("-p/{}{}{}", if to_trash { "t" } else { "d" }, id, f)), "x", 5); } }
+        let name = |id: &str, f: &str| r.join(format!("-p/{}{}{}", if to_trash { "t" } else { "d" }, id, f));
+        custom::set_skipped(&name("stays", ".jsonl").to_string_lossy(), true);
+        let mut c = cat(&r, true);
+        c.by_chat = true;
+        let _ = watched(&c, to_trash, false);
+        check(&format!("{}: a chat goes with its name", way), !exists(name("goes", ".jsonl")) && !exists(name("goes", "")));
+        check(&format!("{}: a chat that stays keeps its name", way), exists(name("stays", ".jsonl")) && exists(name("stays", "/custom-title.json")) && !exists(name("stays", "/tool-results/1")));
+    }
+
+    // Stop
+    let r = home.join("w/stop");
+    for d in ["s1", "s2", "s3"] { for f in ["a", "b"] { put(&r.join(d).join(f), "x", 5); } }
+    let (n, _) = watched(&cat(&r, true), true, true);
+    check("Stop stops moving to the Trash", n.files == 2 && ["s1", "s2", "s3"].iter().filter(|d| r.join(d).exists()).count() == 2);
+    let r = home.join("w/many");
+    for i in 0..3000 { put(&r.join(format!("d{}/f{}", i % 30, i)), "", 5); }
+    let c = cat(&r, true);
+    let (n, _) = watched(&c, false, true);
+    let left = measure(&c).files;
+    check("Stop stops deleting, and what went is counted", left > 0 && left + n.files == 3000);
+    for i in 0..3000 { put(&r.join(format!("d{}/f{}", i % 30, i)), "", 5); }
+    let t = std::time::Instant::now();
+    let (n, _) = watched(&c, false, false);
+    println!("TIME {} small files deleted in {} ms", n.files, t.elapsed().as_millis());
+    check("every file goes, and the emptied folders with them", n.files == 3000 && n.skipped == 0 && r.exists() && fs::read_dir(&r).map(|d| d.count()).unwrap_or(1) == 0);
 }

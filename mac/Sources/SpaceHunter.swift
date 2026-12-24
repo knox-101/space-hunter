@@ -138,6 +138,8 @@ final class Counter {
     var cancel = false
     var onItem: ((String, Int64, Bool, Bool) -> Void)?   // path, size, ok, toTrash
     var denied = false
+    let lock = NSLock()   // while cleaning, several threads count here
+    func skip() { lock.lock(); skipped += 1; lock.unlock() }
     // while measuring: how much of bytes is on each disk
     private(set) var on: [Int32: Int64] = [:]
     private var lastDir = "", lastDisk = Disks.system
@@ -1019,6 +1021,167 @@ enum TextSize {
     }
 }
 
+// Carries out an item's clean. judge decides about every file before anything happens to it.
+// To the Trash, a folder that goes whole is moved as one. Permanently, several files are deleted at once.
+final class Sweep {
+    enum Say { case no, tooNew, yes }
+    typealias Judge = (URL, Date, Date) -> Say
+    static var trashed: [URL]?   // test hook: where each thing landed in the Trash
+
+    private struct Job { let url: URL; let size: Int64 }
+    private struct Found { let url: URL; let size: Int64; let date: Date }
+    private final class Tree {
+        let url: URL
+        var whole = true
+        var files: Int64 = 0
+        var bytes: Int64 = 0
+        var loose: [Found] = []
+        var subs: [Tree] = []
+        init(_ url: URL) { self.url = url }
+    }
+
+    private let cnt: Counter
+    private let kept: [String]
+    private let exclude: Set<String>
+    private let toTrash: Bool
+    private let inOrder: Bool   // chats: one at a time, a chat before its name file
+    private let judge: Judge
+    private var started = false
+    private var next: [Job] = []
+    private var again: [Job] = []                // failed once (busy, perhaps): tried once more at the end
+    private(set) var touched = Set<String>()     // folders this clean took something out of; complete after flush
+    private lazy var workers: OperationQueue = {
+        let q = OperationQueue()
+        q.maxConcurrentOperationCount = max(2, min(6, ProcessInfo.processInfo.activeProcessorCount))
+        q.qualityOfService = .userInitiated
+        return q
+    }()
+
+    init(_ cnt: Counter, kept: [String], exclude: Set<String>, toTrash: Bool, inOrder: Bool, judge: @escaping Judge) {
+        self.cnt = cnt; self.kept = kept; self.exclude = exclude
+        self.toTrash = toTrash; self.inOrder = inOrder; self.judge = judge
+    }
+
+    // Everything in a folder that may go, and the folder itself when it's allowed to (itself) and goes whole.
+    func clear(_ dir: URL, itself: Bool, cut: Date, emptyCut: Date) {
+        if !toTrash && !inOrder {
+            Engine.walk(dir, exclude: exclude, kept: kept, cnt: cnt) { u, s, d in take(u, s, d, cut) }
+        } else if itself {
+            move(look(dir, cut, emptyCut, deep: true), cut, emptyCut)
+        } else {   // looked into one sub-folder at a time, so little can change before it's moved
+            let top: Tree = look(dir, cut, emptyCut, deep: false)
+            for f in top.loose where !cnt.cancel { take(f.url, f.size, f.date, cut) }
+            for t in top.subs where !cnt.cancel { move(look(t.url, cut, emptyCut, deep: true), cut, emptyCut) }
+        }
+        flush()
+    }
+
+    func take(_ url: URL, _ size: Int64, _ date: Date, _ cut: Date) {
+        switch judge(url, date, cut) {
+        case .no: return
+        case .tooNew: cnt.skip()
+        case .yes:
+            if toTrash { done(url, 1, size, Sweep.trash(url)) }
+            else if inOrder { done(url, 1, size, Sweep.remove(url)) }
+            else {
+                next.append(Job(url: url, size: size))
+                if next.count >= 32 { send() }
+            }
+        }
+    }
+
+    // waits for the last file
+    func flush() {
+        send()
+        if !started { return }
+        workers.waitUntilAllOperationsAreFinished()
+        let left: [Job] = again
+        again = []
+        for j in left { done(j.url, 1, j.size, !cnt.cancel && Sweep.remove(j.url)) }
+    }
+
+    private func send() {
+        if next.isEmpty { return }
+        let jobs: [Job] = next
+        next = []
+        started = true
+        workers.addOperation { [self] in
+            for j in jobs {
+                if cnt.cancel { return }
+                if Sweep.remove(j.url) { done(j.url, 1, j.size, true) }
+                else { cnt.lock.lock(); again.append(j); cnt.lock.unlock() }
+            }
+        }
+    }
+
+    private func done(_ url: URL, _ files: Int64, _ size: Int64, _ ok: Bool) {
+        let from: String = Paths.plain(url.deletingLastPathComponent().path)
+        cnt.lock.lock()
+        if ok {
+            cnt.files += files
+            touched.insert(from)
+            if toTrash { cnt.trashedBytes += size } else { cnt.bytes += size }
+        } else { cnt.skipped += 1 }
+        cnt.lock.unlock()
+        cnt.onItem?(url.path + (files > 1 ? "/ (\(files) files)" : ""), size, ok, toTrash)
+    }
+
+    // unlink takes a file only, never a folder that has taken its place
+    private static func remove(_ url: URL) -> Bool {
+        url.withUnsafeFileSystemRepresentation { (p: UnsafePointer<CChar>?) -> Bool in
+            guard let path = p else { return false }
+            return unlink(path) == 0
+        }
+    }
+
+    private static func trash(_ url: URL) -> Bool {
+        var to: NSURL? = nil
+        do { try FileManager.default.trashItem(at: url, resultingItemURL: &to) } catch { return false }
+        if trashed != nil, let t = to { trashed?.append(t as URL) }
+        return true
+    }
+
+    // What's in a folder. Whole: every file in it may go, and nothing in it is a link, special, kept, excluded,
+    // unreadable, on another disk or an empty folder made a moment ago.
+    private func look(_ dir: URL, _ cut: Date, _ emptyCut: Date, deep: Bool) -> Tree {
+        let t = Tree(dir)
+        let at: String = Paths.plain(dir.path)
+        let disk: Int32? = Disks.device(at)
+        if disk == nil || disk != Disks.device(Paths.parent(at)) { t.whole = false }
+        if kept.contains(where: { $0.hasPrefix(at + "/") }) { t.whole = false }
+        guard let items = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: Engine.keys) else { t.whole = false; return t }
+        for u in items {
+            if cnt.cancel { t.whole = false; return t }
+            guard let v = try? u.resourceValues(forKeys: Set(Engine.keys)), v.isSymbolicLink != true else { t.whole = false; continue }
+            if v.isDirectory == true {
+                if exclude.contains(u.lastPathComponent) || Keep.isKept(u.path, kept) { t.whole = false; continue }
+                let k: Tree = deep ? look(u, cut, emptyCut, deep: true) : Tree(u)
+                t.subs.append(k)
+                t.files += k.files; t.bytes += k.bytes
+                if !k.whole { t.whole = false }
+            } else if v.isRegularFile == true {
+                let f = Found(url: u, size: Int64(v.totalFileAllocatedSize ?? v.fileSize ?? 0), date: Engine.ageDate(v))
+                t.loose.append(f)
+                if judge(u, f.date, cut) == .yes { t.files += 1; t.bytes += f.size } else { t.whole = false }
+            } else { t.whole = false }
+        }
+        if items.isEmpty {
+            let v = try? dir.resourceValues(forKeys: Set(Engine.keys))
+            let age: Date = v.map { Engine.ageDate($0) } ?? Date.distantFuture
+            if age >= emptyCut { t.whole = false }
+        }
+        return t
+    }
+
+    // The folder as one; or its files, then its sub-folders. Chats are looked at again once their own file has gone.
+    private func move(_ t: Tree, _ cut: Date, _ emptyCut: Date) {
+        if cnt.cancel { return }
+        if toTrash && t.whole && t.files > 1 && Sweep.trash(t.url) { done(t.url, t.files, t.bytes, true); return }
+        for f in t.loose where !cnt.cancel { take(f.url, f.size, f.date, cut) }
+        for k in t.subs where !cnt.cancel { move(inOrder ? look(k.url, cut, emptyCut, deep: toTrash) : k, cut, emptyCut) }
+    }
+}
+
 enum Engine {
     static let fm = FileManager.default
     static let home: URL = TestHome.dir.map { URL(fileURLWithPath: $0) } ?? fm.homeDirectoryForCurrentUser
@@ -1176,14 +1339,14 @@ enum Engine {
             }
         }
         if !keepRoot { all.append(root) }
-        var emptied = touched
+        var emptied = touched   // short paths, as Sweep notes them
         for dir in all.sorted(by: { $0.pathComponents.count > $1.pathComponents.count }) {
             guard let c = try? fm.contentsOfDirectory(atPath: dir.path), c.isEmpty || c == [".DS_Store"] else { continue }
             let v = try? dir.resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey, .addedToDirectoryDateKey])
             let old = v.map { ageDate($0) < cutoff } ?? false
-            if emptied.contains(dir.path) || old {
+            if emptied.contains(Paths.plain(dir.path)) || old {
                 if c == [".DS_Store"] { try? fm.removeItem(at: dir.appendingPathComponent(".DS_Store")) }
-                if rmdir(dir.path) == 0 { emptied.insert(dir.deletingLastPathComponent().path) }   // only if still empty; its parent may be empty now too
+                if rmdir(dir.path) == 0 { emptied.insert(Paths.plain(dir.deletingLastPathComponent().path)) }   // only if still empty; its parent may be empty now too
             }
         }
     }
@@ -1191,21 +1354,19 @@ enum Engine {
     static func process(_ c: Cat, delete: Bool, toTrash: Bool, cnt: Counter) {
         let cutoff = Date().addingTimeInterval(-Double(c.ageMinutes) * 60)
         let kept = keptNow(c)
-        let trashIt = toTrash && c.kind != .trash   // emptying the Trash can't go to the Trash
-        var touched = Set<String>()   // folders this clean took files out of
+        func judge(_ url: URL, _ date: Date, _ cut: Date) -> Sweep.Say {
+            if let ext = c.extensions, !ext.contains(url.pathExtension.lowercased()) { return .no }
+            if Keep.isKept(url.path, kept) { return .no }
+            if c.ownFilesStay && c.stays(url.path) { return .no }
+            if c.byChat && Chats.isNameOfLiveChat(url.path) { return .no }
+            return date >= cut ? .tooNew : .yes
+        }
+        // emptying the Trash can't go to the Trash
+        let sweep = Sweep(cnt, kept: kept, exclude: c.exclude, toTrash: toTrash && c.kind != .trash, inOrder: c.byChat, judge: judge)
+        defer { sweep.flush() }
         func handle(_ url: URL, _ size: Int64, _ date: Date, _ cut: Date) {
-            if let ext = c.extensions, !ext.contains(url.pathExtension.lowercased()) { return }
-            if Keep.isKept(url.path, kept) { return }
-            if c.ownFilesStay && c.stays(url.path) { return }
-            if c.byChat && Chats.isNameOfLiveChat(url.path) { return }
-            if date >= cut { if delete { cnt.skipped += 1 }; return }
-            if !delete { cnt.files += 1; cnt.put(url.path, size); return }
-            var ok = true
-            do {
-                if trashIt { try fm.trashItem(at: url, resultingItemURL: nil) } else { try fm.removeItem(at: url) }
-            } catch { ok = false }
-            if ok { cnt.files += 1; touched.insert(url.deletingLastPathComponent().path); if trashIt { cnt.trashedBytes += size } else { cnt.bytes += size } } else { cnt.skipped += 1 }
-            cnt.onItem?(url.path, size, ok, trashIt)
+            if delete { sweep.take(url, size, date, cut) }
+            else if judge(url, date, cut) == .yes { cnt.files += 1; cnt.put(url.path, size) }
         }
         if c.refused != nil { return }   // the safety rules refuse it now
         if delete && c.partial { processPicks(c, delete: true, toTrash: toTrash, cnt: cnt); return }   // only what you picked
@@ -1229,16 +1390,22 @@ enum Engine {
                         guard let v = try? url.resourceValues(forKeys: Set(keys)), v.isRegularFile == true, v.isSymbolicLink != true else { continue }
                         handle(url, Int64(v.totalFileAllocatedSize ?? v.fileSize ?? 0), ageDate(v), cutoff)
                     }
+                } else if delete {
+                    sweep.clear(root, itself: false, cut: cutoff, emptyCut: cutoff)
+                    if !cnt.cancel { removeEmptyDirs(root, keepRoot: true, exclude: c.exclude, kept: kept, cutoff: cutoff, touched: sweep.touched) }
                 } else {
                     walk(root, exclude: c.exclude, kept: kept, cnt: cnt) { url, s, dd in handle(url, s, dd, cutoff) }
-                    if delete { removeEmptyDirs(root, keepRoot: true, exclude: c.exclude, kept: kept, cutoff: cutoff, touched: touched) }
                 }
             case .subfolders:
                 for sub in dirs(root) {
                     if cnt.cancel { return }
                     if Keep.isKept(sub.path, kept) || newest(sub, cnt: cnt) >= cutoff { continue }
-                    walk(sub, exclude: c.exclude, kept: kept, cnt: cnt) { url, s, dd in handle(url, s, dd, .distantFuture) }
-                    if delete { removeEmptyDirs(sub, keepRoot: false, exclude: c.exclude, kept: kept) }
+                    if delete {
+                        sweep.clear(sub, itself: true, cut: .distantFuture, emptyCut: .distantFuture)
+                        if !cnt.cancel { removeEmptyDirs(sub, keepRoot: false, exclude: c.exclude, kept: kept) }
+                    } else {
+                        walk(sub, exclude: c.exclude, kept: kept, cnt: cnt) { url, s, dd in handle(url, s, dd, .distantFuture) }
+                    }
                 }
             }
         }
@@ -1249,34 +1416,33 @@ enum Engine {
     static func processPicks(_ c: Cat, delete: Bool, toTrash: Bool, cnt: Counter) {
         if c.refused != nil { return }
         let kept = keptNow(c)
-        let trashIt = toTrash && c.kind != .trash
         let roots: [String] = liveRoots(c).filter { !Keep.isKept($0, kept) }
         let all = Array(c.picks)
         let picks = all.filter { p in roots.contains { p.hasPrefix($0 + "/") } }
                        .filter { p in !all.contains { q in q != p && p.hasPrefix(q + "/") } }   // a pick inside a picked folder is covered
-        var touched = Set<String>()
-        func handle(_ url: URL, _ size: Int64) {
-            if let ext = c.extensions, !ext.contains(url.pathExtension.lowercased()) { return }
-            if Keep.isKept(url.path, kept) { return }
-            if !delete { cnt.files += 1; cnt.put(url.path, size); return }
-            var ok = true
-            do {
-                if trashIt { try fm.trashItem(at: url, resultingItemURL: nil) } else { try fm.removeItem(at: url) }
-            } catch { ok = false }
-            if ok { cnt.files += 1; touched.insert(url.deletingLastPathComponent().path); if trashIt { cnt.trashedBytes += size } else { cnt.bytes += size } } else { cnt.skipped += 1 }
-            cnt.onItem?(url.path, size, ok, trashIt)
+        func judge(_ url: URL, _ date: Date, _ cut: Date) -> Sweep.Say {
+            if let ext = c.extensions, !ext.contains(url.pathExtension.lowercased()) { return .no }
+            if Keep.isKept(url.path, kept) { return .no }
+            if c.byChat && (!Chats.picked(Paths.plain(url.path), all) || Chats.isNameOfLiveChat(url.path)) { return .no }
+            return date >= cut ? .tooNew : .yes
+        }
+        let sweep = Sweep(cnt, kept: kept, exclude: c.exclude, toTrash: toTrash && c.kind != .trash, inOrder: c.byChat, judge: judge)
+        defer { sweep.flush() }
+        func handle(_ url: URL, _ size: Int64, _ date: Date, _ cut: Date) {
+            if delete { sweep.take(url, size, date, cut) }
+            else if judge(url, date, cut) == .yes { cnt.files += 1; cnt.put(url.path, size) }
         }
         if c.byChat {   // piles and chats: only what's older than the age, whatever is picked
             let cutoff = Date().addingTimeInterval(-Double(c.ageMinutes) * 60)
             for root in roots {
                 if cnt.cancel { return }
                 let dir = URL(fileURLWithPath: root)
-                walk(dir, exclude: c.exclude, kept: kept, cnt: cnt) { u, s, d in
-                    if !Chats.picked(Paths.plain(u.path), all) || Chats.isNameOfLiveChat(u.path) { return }
-                    if d >= cutoff { if delete { cnt.skipped += 1 }; return }
-                    handle(u, s)
+                if delete {   // only folders this clean emptied: one that was empty before stays
+                    sweep.clear(dir, itself: false, cut: cutoff, emptyCut: .distantPast)
+                    if !cnt.cancel { removeEmptyDirs(dir, keepRoot: true, exclude: c.exclude, kept: kept, cutoff: .distantPast, touched: sweep.touched) }
+                } else {
+                    walk(dir, exclude: c.exclude, kept: kept, cnt: cnt) { u, s, d in handle(u, s, d, cutoff) }
                 }
-                if delete { removeEmptyDirs(dir, keepRoot: true, exclude: c.exclude, kept: kept, cutoff: .distantPast, touched: touched) }   // only folders this clean emptied
             }
             return
         }
@@ -1292,12 +1458,16 @@ enum Engine {
                 if (v.volumeIdentifier as? NSObject) != rootVol { continue }
             }
             if v.isRegularFile == true {
-                handle(url, Int64(v.totalFileAllocatedSize ?? v.fileSize ?? 0))
+                handle(url, Int64(v.totalFileAllocatedSize ?? v.fileSize ?? 0), ageDate(v), .distantFuture)
                 continue
             }
             guard v.isDirectory == true, !c.topLevelOnly, !c.exclude.contains(url.lastPathComponent) else { continue }
-            walk(url, exclude: c.exclude, kept: kept, cnt: cnt) { u, s, _ in handle(u, s) }
-            if delete { removeEmptyDirs(url, keepRoot: false, exclude: c.exclude, kept: kept, cutoff: .distantFuture, touched: touched) }   // the picked folder goes too, once empty
+            if delete {
+                sweep.clear(url, itself: true, cut: .distantFuture, emptyCut: .distantFuture)
+                if !cnt.cancel { removeEmptyDirs(url, keepRoot: false, exclude: c.exclude, kept: kept, cutoff: .distantFuture, touched: sweep.touched) }   // the picked folder goes too, once empty
+            } else {
+                walk(url, exclude: c.exclude, kept: kept, cnt: cnt) { u, s, d in handle(u, s, d, .distantFuture) }
+            }
         }
     }
 
@@ -2064,7 +2234,7 @@ final class AppState: ObservableObject {
         status = "Cleaning in its own window. You can keep looking around here; Clean is ready again when it's done."
         let cnt = Counter(); counter = cnt
         var pending: [String] = []
-        let lock = NSLock()
+        let lock = cnt.lock
         cnt.onItem = { path, size, ok, bin in
             let p = path.replacingOccurrences(of: Engine.home.path, with: "~")
             lock.lock(); pending.append((ok ? (bin ? "bin  " : "del  ") + Engine.fmt(size) : "skip") + "  " + p); lock.unlock()
@@ -5721,7 +5891,7 @@ enum LogicTest {
         let h: String = TestRun.newHome()
         guard h.contains("/SpaceHunterTest-"), Paths.plain(Engine.home.path) == h else { print("FAIL  the test folder isn't in use"); return 1 }
         defer { try? FileManager.default.removeItem(atPath: h) }
-        keeps(h); picks(h); temp(h); roots(h); disks(h); chats(h); moved(h); bin(h)
+        keeps(h); picks(h); temp(h); roots(h); disks(h); chats(h); moved(h); bin(h); fast(h)
         print(failed == 0 ? "LOGIC OK" : "LOGIC FAILED: \(failed)")
         return failed == 0 ? 0 : 1
     }
@@ -5869,5 +6039,89 @@ enum LogicTest {
         let got: [BinItem] = Bin.read(d) ?? []
         check(got.map { $0.name } == ["folder", "small.txt"] && got[0].dir && got[0].size >= 400_000, "the Trash is listed, biggest first")
         check(exists(d + "/small.txt") && exists(d + "/folder/a.bin"), "listing it changes nothing")
+    }
+    // both ways of cleaning: what stays, the counts, whole folders, Stop
+    private static func fast(_ h: String) {
+        let tag: String = "sh-" + UUID().uuidString   // in every name that goes to the Trash
+        let out: String = h + "/outside.bin"
+        TestRun.put(out, 4096, days: 30)
+        Sweep.trashed = []
+        for toTrash in [false, true] {
+            let way: String = toTrash ? "to the Trash: " : "permanently: "
+            let d: String = h + "/Library/Caches/fast-\(toTrash)"
+            let p: String = d + "/" + tag
+            let old: [String] = ["-whole/a.bin", "-whole/b.bin", "-whole/in/c.bin", "-mixed/\(tag)-1.bin", "-mixed/kept.bin", "-linked/\(tag)-2.bin",
+                                 "-fresh/\(tag)-3.bin", "-fresh/\(tag)-4.bin", "-loose.bin"]
+            for f in old { TestRun.put(p + f, 4096, days: 30) }
+            TestRun.put(p + "-mixed/new.bin", 4096, days: 0)
+            TestRun.put(d + "/skipme/a.bin", 4096, days: 30)
+            try? FileManager.default.createDirectory(atPath: p + "-fresh/empty", withIntermediateDirectories: true)
+            try? FileManager.default.createSymbolicLink(atPath: p + "-linked/link", withDestinationPath: out)
+            Custom.setSkipped(p + "-mixed/kept.bin", true)
+            var c: Cat = item("fast", [d], age: 14 * Engine.day)
+            c.exclude = ["skipme"]
+            let m: Counter = measured(c)
+            let from: Int = Sweep.trashed?.count ?? 0
+            let n: Counter = swept(c, toTrash)
+            Custom.setSkipped(p + "-mixed/kept.bin", false)
+            let link: String? = try? FileManager.default.destinationOfSymbolicLink(atPath: p + "-linked/link")
+            let stay: [String] = ["\(p)-mixed/kept.bin", "\(p)-mixed/new.bin", "\(d)/skipme/a.bin", "\(p)-fresh/empty", out]
+            check(link != nil && stay.allSatisfy { exists($0) }, way + "kept, new, excluded and linked things stay")
+            let gone: [String] = ["-whole", "-mixed/\(tag)-1.bin", "-linked/\(tag)-2.bin", "-fresh/\(tag)-3.bin", "-fresh/\(tag)-4.bin", "-loose.bin"]
+            check(gone.allSatisfy { !exists(p + $0) }, way + "the rest goes")
+            let bytes: Int64 = toTrash ? n.trashedBytes : n.bytes
+            check(m.files == 8 && n.files == m.files && bytes == m.bytes && n.skipped == 1, way + "the counts are the measured ones")
+            if toTrash {
+                let moves: [String] = (Sweep.trashed ?? []).dropFirst(from).map { $0.lastPathComponent }
+                check(moves.count == 6 && moves.contains(tag + "-whole"), way + "a whole folder is moved as one")
+            }
+            pickAndChat(h, tag, toTrash, way)
+            stops(h, tag, toTrash, way)
+        }
+        for u in Sweep.trashed ?? [] where u.lastPathComponent.contains(tag) { try? FileManager.default.removeItem(at: u) }   // only what this test put there
+        Sweep.trashed = nil
+
+        let d: String = h + "/Library/Caches/many"
+        for i in 0..<3000 { TestRun.put(d + "/\(i % 30)/\(i).bin", 4096, days: 30) }
+        let start = Date()
+        let n: Counter = swept(item("many", [d]), false)
+        print("time  \(n.files) small files deleted permanently in " + String(format: "%.2f s", Date().timeIntervalSince(start)))
+        check(n.files == 3000 && n.skipped == 0, "every small file goes")
+    }
+    private static func swept(_ c: Cat, _ toTrash: Bool) -> Counter {
+        let n = Counter()
+        Engine.process(c, delete: true, toTrash: toTrash, cnt: n)
+        return n
+    }
+
+    private static func pickAndChat(_ h: String, _ tag: String, _ toTrash: Bool, _ way: String) {
+        let d: String = h + "/Library/Caches/pick-\(toTrash)", dir: String = d + "/" + tag + "-pick"
+        for f in ["/a.bin", "/b.bin"] { TestRun.put(dir + f, 4096, days: 0) }
+        var c: Cat = item("pick", [d])
+        c.checked = false; c.picks = [dir]
+        let from: Int = Sweep.trashed?.count ?? 0
+        let n: Counter = swept(c, toTrash)
+        check(n.files == 2 && !exists(dir) && exists(d), way + "a picked folder goes, whatever its age")
+        if toTrash { check((Sweep.trashed?.count ?? 0) == from + 1, way + "a picked folder is moved as one") }
+
+        let chat: String = h + "/.claude/projects/-Users-me-fast-\(toTrash)/" + tag + "-chat"
+        TestRun.put(chat + ".jsonl", 4096, days: 40)
+        TestRun.put(chat + "/custom-title.json", 4096, days: 40)
+        TestRun.put(chat + "/tool-results/x.txt", 4096, days: 40)
+        var t: Cat = item("chats", [h + "/.claude/projects/-Users-me-fast-\(toTrash)"], age: 14 * Engine.day)
+        t.byChat = true
+        let k: Counter = swept(t, toTrash)
+        check(k.files == 3 && !exists(chat + ".jsonl") && !exists(chat), way + "a chat goes, then its name")
+    }
+
+    private static func stops(_ h: String, _ tag: String, _ toTrash: Bool, _ way: String) {
+        let d: String = h + "/Library/Caches/stop-\(toTrash)"
+        for i in 0..<600 { TestRun.put("\(d)/\(tag)-stop\(i % 6)/\(i).bin", 4096, days: 30) }
+        let n = Counter()
+        n.onItem = { _, _, _, _ in n.cancel = true }
+        Engine.process(item("stop", [d]), delete: true, toTrash: toTrash, cnt: n)
+        n.onItem = nil
+        let left: Counter = measured(item("stop", [d]))
+        check(n.files > 0 && n.files < 600 && left.files == 600 - n.files, way + "Stop stops, and the rest is untouched")
     }
 }

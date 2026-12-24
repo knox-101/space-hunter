@@ -572,6 +572,161 @@ fn remove_empty_dirs(root: &Path, keep_root: bool, exclude: &HashSet<String>, ke
 
 fn trash(path: &Path) -> bool { gio::File::for_path(path).trash(gio::Cancellable::NONE).is_ok() }
 
+// One clean's file work. wants: every rule for a file except its age.
+struct Sweep<'a> {
+    exclude: &'a HashSet<String>,
+    kept: &'a [String],
+    me: u32,
+    wants: &'a dyn Fn(&Path, &fs::Metadata) -> bool,
+    delete: bool,
+    to_trash: bool,
+    in_order: bool,                 // chats: one file at a time, because a chat goes before its name file
+    touched: HashSet<PathBuf>,      // folders this clean took files out of
+    next: Vec<(PathBuf, u64)>,      // decided, waiting to be deleted together
+    again: Vec<(PathBuf, u64)>,     // busy for a moment: tried once more at the end
+}
+
+// A folder as it was just seen. whole: nothing in it has to stay.
+struct Bundle { path: PathBuf, bytes: u64, files: u64, whole: bool, loose: Vec<PathBuf>, subs: Vec<Bundle> }
+
+impl<'a> Sweep<'a> {
+    fn new(exclude: &'a HashSet<String>, kept: &'a [String], wants: &'a dyn Fn(&Path, &fs::Metadata) -> bool, delete: bool, to_trash: bool, in_order: bool) -> Self {
+        Sweep { exclude, kept, me: uid(), wants, delete, to_trash, in_order, touched: HashSet::new(), next: Vec::new(), again: Vec::new() }
+    }
+
+    fn file(&mut self, path: &Path, m: &fs::Metadata, cut: SystemTime, cnt: &mut Counter) {
+        if cnt.cancelled() || !(self.wants)(path, m) { return; }
+        if age_time(m) >= cut { if self.delete { cnt.skipped += 1; } return; }
+        let size = size_of(m);
+        if !self.delete { cnt.files += 1; cnt.put(path, m.dev(), size); return; }
+        if self.to_trash || self.in_order {
+            let ok = if self.to_trash { trash(path) } else { fs::remove_file(path).is_ok() };
+            self.gone(path, size, ok, cnt);
+            return;
+        }
+        self.next.push((path.to_path_buf(), size));
+        if self.next.len() >= 512 { self.send(cnt); }
+    }
+
+    fn gone(&mut self, path: &Path, size: u64, ok: bool, cnt: &mut Counter) {
+        if ok {
+            cnt.files += 1;
+            if let Some(d) = path.parent() { self.touched.insert(d.to_path_buf()); }
+            if self.to_trash { cnt.trashed += size } else { cnt.bytes += size }
+        } else { cnt.skipped += 1; }
+        if let Some(f) = cnt.on_item.as_mut() { f(path, size, ok, self.to_trash); }
+    }
+
+    // Delete what's waiting, several at once. Returns when the last one is done; counting and the log stay on this thread.
+    fn send(&mut self, cnt: &mut Counter) {
+        let now = std::mem::take(&mut self.next);
+        if now.is_empty() { return; }
+        let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(2, 6).min(now.len() / 4 + 1);
+        let stop = cnt.cancel.clone();
+        let at = std::sync::atomic::AtomicUsize::new(0);
+        let (tx, rx) = std::sync::mpsc::channel::<(usize, bool)>();
+        std::thread::scope(|s| {
+            for _ in 0..workers {
+                let (now, at, stop, tx) = (&now, &at, &stop, tx.clone());
+                s.spawn(move || loop {
+                    if stop.as_ref().map(|c| c.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(false) { break; }
+                    let i = at.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let f = match now.get(i) { Some(f) => f, None => break };
+                    if tx.send((i, fs::remove_file(&f.0).is_ok())).is_err() { break; }
+                });
+            }
+            drop(tx);
+            for (i, ok) in rx.iter() { if ok { self.gone(&now[i].0, now[i].1, true, cnt); } else { self.again.push(now[i].clone()); } }
+        });
+    }
+
+    fn finish(&mut self, cnt: &mut Counter) {
+        self.send(cnt);
+        for (p, size) in std::mem::take(&mut self.again) {
+            if cnt.cancelled() { break; }
+            let ok = fs::remove_file(&p).is_ok();
+            self.gone(&p, size, ok, cnt);
+        }
+    }
+
+    // Clean one folder. itself: the folder may go too (never an item's own root).
+    fn clear(&mut self, dir: &Path, itself: bool, cut: SystemTime, cnt: &mut Counter) {
+        let (exclude, kept, me) = (self.exclude, self.kept, self.me);
+        if !self.to_trash {
+            walk_as(dir, exclude, kept, me, &mut |p, m| self.file(p, m, cut, cnt));
+            self.finish(cnt);
+            return;
+        }
+        let dev = match fs::symlink_metadata(dir) { Ok(m) => m.dev(), Err(_) => return };
+        if itself { let b = self.look(dir, dev, cut, cnt); self.bin(b, dev, cut, cnt); return; }
+        let mut subs = Vec::new();
+        if let Ok(rd) = fs::read_dir(dir) {
+            for e in rd.flatten() {
+                let path = e.path();
+                let m = match fs::symlink_metadata(&path) { Ok(m) => m, Err(_) => continue };
+                if m.is_file() { self.file(&path, &m, cut, cnt); }
+                else if m.is_dir() && self.enters(&path, &m, dev) { subs.push(path); }
+            }
+        }
+        for p in subs {   // each one is looked at just before it's moved
+            if cnt.cancelled() { return; }
+            let b = self.look(&p, dev, cut, cnt);
+            self.bin(b, dev, cut, cnt);
+        }
+    }
+
+    fn enters(&self, p: &Path, m: &fs::Metadata, dev: u64) -> bool {
+        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        !self.exclude.contains(&name) && !keep::is_kept(p, self.kept) && m.dev() == dev && m.uid() == self.me
+    }
+
+    // What's in a folder, and whether all of it goes. Anything unreadable, unknown, linked or kept: not whole.
+    fn look(&self, dir: &Path, dev: u64, cut: SystemTime, cnt: &Counter) -> Bundle {
+        let mut b = Bundle { path: dir.to_path_buf(), bytes: 0, files: 0, whole: true, loose: Vec::new(), subs: Vec::new() };
+        if self.kept.iter().any(|k| Path::new(k).starts_with(dir)) { b.whole = false; }
+        let own = match fs::symlink_metadata(dir) { Ok(m) if m.is_dir() => m, _ => { b.whole = false; return b; } };
+        if own.mode() & 0o700 != 0o700 || own.uid() != self.me || own.dev() != dev { b.whole = false; }
+        let rd = match fs::read_dir(dir) { Ok(r) => r, Err(_) => { b.whole = false; return b; } };
+        let mut empty = true;
+        for e in rd {
+            empty = false;
+            if cnt.cancelled() { b.whole = false; return b; }
+            let path = match e { Ok(e) => e.path(), Err(_) => { b.whole = false; continue; } };
+            let m = match fs::symlink_metadata(&path) { Ok(m) => m, Err(_) => { b.whole = false; continue; } };
+            if m.is_dir() {
+                if !self.enters(&path, &m, dev) { b.whole = false; continue; }
+                let k = self.look(&path, dev, cut, cnt);
+                b.bytes += k.bytes; b.files += k.files; b.whole &= k.whole;
+                b.subs.push(k);
+            } else if m.is_file() {
+                if (self.wants)(&path, &m) && age_time(&m) < cut { b.bytes += size_of(&m); b.files += 1; } else { b.whole = false; }
+                b.loose.push(path);
+            } else { b.whole = false; }
+        }
+        if empty && age_time(&own) >= cut { b.whole = false; }   // an empty folder made a moment ago stays
+        b
+    }
+
+    // To the Trash: a folder that goes whole in one move, anything else file by file.
+    fn bin(&mut self, b: Bundle, dev: u64, cut: SystemTime, cnt: &mut Counter) {
+        if cnt.cancelled() || !is_dir(&b.path) { return; }
+        if b.whole && b.files > 1 && trash(&b.path) && fs::symlink_metadata(&b.path).is_err() {
+            cnt.files += b.files; cnt.trashed += b.bytes;
+            if let Some(d) = b.path.parent() { self.touched.insert(d.to_path_buf()); }
+            if let Some(f) = cnt.on_item.as_mut() { f(Path::new(&format!("{}/ ({} files)", b.path.display(), thousands(b.files))), b.bytes, true, true); }
+            return;
+        }
+        for p in &b.loose {
+            if cnt.cancelled() { return; }
+            if let Ok(m) = fs::symlink_metadata(p) { if m.is_file() { self.file(p, &m, cut, cnt); } }
+        }
+        for k in b.subs {
+            let k = if self.in_order { self.look(&k.path, dev, cut, cnt) } else { k };   // its chat may have gone just now
+            self.bin(k, dev, cut, cnt);
+        }
+    }
+}
+
 // Measure (delete = false) or clean (delete = true) one item.
 pub fn process(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter) {
     if c.kind == Kind::Journal {
@@ -598,31 +753,20 @@ pub fn process(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter) {
     let me = uid();
     let root_user = is_root();
     let trash_it = to_trash && c.kind != Kind::Trash && !c.admin;   // emptying the Trash can't go to the Trash
-    let touched: std::cell::RefCell<HashSet<PathBuf>> = Default::default();   // folders this clean took files out of
-    let handle = |path: &Path, m: &fs::Metadata, cut: SystemTime, cnt: &mut Counter| {
-        if cnt.cancelled() { return; }
-        if let Some(ext) = &c.extensions {
-            let e = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-            if !ext.contains(&e) { return; }
-        }
-        if c.stays(path) || c.by_chat && crate::chats::is_name_of_live_chat(path) { return; }
-        if keep::is_kept(path, &kept) { return; }
+    let wants = |path: &Path, m: &fs::Metadata| -> bool {
+        if let Some(ext) = &c.extensions { if !ext.contains(&ext_of(path)) { return false; } }
+        if c.stays(path) || c.by_chat && crate::chats::is_name_of_live_chat(path) { return false; }
+        if keep::is_kept(path, &kept) { return false; }
         // other people's and the system's files are never touched (system items are only measured here; the password
         // helper cleans them as root)
-        if !root_user && m.uid() != me && !(c.admin && !delete) { return; }
-        let t = age_time(m);
-        if t >= cut { if delete { cnt.skipped += 1; } return; }
-        let size = size_of(m);
-        if !delete { cnt.files += 1; cnt.put(path, m.dev(), size); return; }
-        let ok = if trash_it { trash(path) } else { fs::remove_file(path).is_ok() };
-        if ok { cnt.files += 1; if let Some(d) = path.parent() { touched.borrow_mut().insert(d.to_path_buf()); } if trash_it { cnt.trashed += size } else { cnt.bytes += size } } else { cnt.skipped += 1; }
-        if let Some(f) = cnt.on_item.as_mut() { f(path, size, ok, trash_it); }
+        root_user || m.uid() == me || c.admin && !delete
     };
+    let mut s = Sweep::new(&c.exclude, &kept, &wants, delete, trash_it, c.by_chat);
     for root in &c.roots {
         if cnt.cancelled() { break; }
         let m = match fs::symlink_metadata(root) { Ok(m) => m, Err(_) => continue };
         if c.is_custom && m.is_file() {   // a single file you added
-            if c.refused().is_none() { handle(root, &m, cutoff, cnt); }
+            if c.refused().is_none() { s.file(root, &m, cutoff, cnt); s.finish(cnt); }
             continue;
         }
         if !m.is_dir() { continue; }   // a linked root is never followed
@@ -633,22 +777,27 @@ pub fn process(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter) {
                 if c.top_level_only {
                     if let Ok(rd) = fs::read_dir(root) {
                         for e in rd.flatten() {
-                            if let Ok(fm) = fs::symlink_metadata(e.path()) { if fm.is_file() { handle(&e.path(), &fm, cutoff, cnt); } }
+                            if let Ok(fm) = fs::symlink_metadata(e.path()) { if fm.is_file() { s.file(&e.path(), &fm, cutoff, cnt); } }
                         }
                     }
+                    s.finish(cnt);
+                } else if delete {
+                    s.clear(root, false, cutoff, cnt);
+                    remove_empty_dirs(root, true, &c.exclude, &kept, me, cutoff, &s.touched);
                 } else {
-                    let owner = if c.admin && !delete { fs::symlink_metadata(root).map(|m| m.uid()).unwrap_or(me) } else { me };
-                    walk_as(root, &c.exclude, &kept, owner, &mut |p, fm| handle(p, fm, cutoff, cnt));
-                    if delete { remove_empty_dirs(root, true, &c.exclude, &kept, me, cutoff, &touched.borrow()); }
+                    let owner = if c.admin { fs::symlink_metadata(root).map(|m| m.uid()).unwrap_or(me) } else { me };
+                    walk_as(root, &c.exclude, &kept, owner, &mut |p, fm| s.file(p, fm, cutoff, cnt));
                 }
             }
             Kind::Subfolders => {
                 for sub in dirs(root) {
+                    if cnt.cancelled() { break; }
                     if keep::is_kept(&sub, &kept) || newest(&sub) >= cutoff { continue; }
                     let far = SystemTime::now() + Duration::from_secs(3600);
                     if fs::symlink_metadata(&sub).map(|m| m.uid() != me).unwrap_or(true) { continue; }
-                    walk(&sub, &c.exclude, &kept, &mut |p, fm| handle(p, fm, far, cnt));
-                    if delete { remove_empty_dirs(&sub, false, &c.exclude, &kept, me, far, &HashSet::new()); }
+                    if !delete { walk(&sub, &c.exclude, &kept, &mut |p, fm| s.file(p, fm, far, cnt)); continue; }
+                    s.clear(&sub, true, far, cnt);
+                    remove_empty_dirs(&sub, false, &c.exclude, &kept, me, far, &HashSet::new());
                 }
             }
             Kind::Journal => {}
@@ -669,7 +818,6 @@ pub fn process_picks(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter) {
     kept.extend(c.kept_then.iter().cloned());
     let me = uid();
     let root_user = is_root();
-    let trash_it = to_trash;
     // the item's own folders, by the same rules as a normal clean
     let roots: Vec<(PathBuf, u64)> = c.roots.iter().filter_map(|r| {
         let m = fs::symlink_metadata(r).ok()?;
@@ -683,21 +831,12 @@ pub fn process_picks(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter) {
         if let Some((r, dev)) = roots.iter().find(|(r, _)| p != r && p.starts_with(r)) { picks.push((p.clone(), r.clone(), *dev)); }
     }
     picks.sort();
-    let touched: std::cell::RefCell<HashSet<PathBuf>> = Default::default();
-    let handle = |path: &Path, m: &fs::Metadata, cnt: &mut Counter| {
-        if cnt.cancelled() { return; }
-        if let Some(ext) = &c.extensions {
-            let e = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-            if !ext.contains(&e) { return; }
-        }
-        if keep::is_kept(path, &kept) { return; }
-        if !root_user && m.uid() != me { return; }   // other people's and the system's files are never touched
-        let size = size_of(m);
-        if !delete { cnt.files += 1; cnt.put(path, m.dev(), size); return; }
-        let ok = if trash_it { trash(path) } else { fs::remove_file(path).is_ok() };
-        if ok { cnt.files += 1; if let Some(d) = path.parent() { touched.borrow_mut().insert(d.to_path_buf()); } if trash_it { cnt.trashed += size } else { cnt.bytes += size } } else { cnt.skipped += 1; }
-        if let Some(f) = cnt.on_item.as_mut() { f(path, size, ok, trash_it); }
+    let wants = |path: &Path, m: &fs::Metadata| -> bool {
+        if let Some(ext) = &c.extensions { if !ext.contains(&ext_of(path)) { return false; } }
+        !keep::is_kept(path, &kept) && (root_user || m.uid() == me)   // other people's and the system's files are never touched
     };
+    let far = SystemTime::now() + Duration::from_secs(3650 * 86400);   // picked by hand: whatever its age
+    let mut s = Sweep::new(&c.exclude, &kept, &wants, delete, to_trash, false);
     for (p, root, dev) in &picks {
         if cnt.cancelled() { break; }
         if keep::is_kept(p, &kept) { continue; }
@@ -718,14 +857,14 @@ pub fn process_picks(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter) {
         let m = match fs::symlink_metadata(p) { Ok(m) => m, Err(_) => continue };
         let ft = m.file_type();
         if ft.is_symlink() || m.dev() != *dev { continue; }
-        if ft.is_file() { handle(p, &m, cnt); continue; }
+        if ft.is_file() { s.file(p, &m, far, cnt); continue; }
         if !ft.is_dir() || c.top_level_only || (!root_user && m.uid() != me) { continue; }
-        walk_as(p, &c.exclude, &kept, me, &mut |fp, fm| handle(fp, fm, cnt));
-        if delete && !cnt.cancelled() {   // the picked folder goes too, once it's empty (only empty folders are removed)
-            let far = SystemTime::now() + Duration::from_secs(3650 * 86400);
-            remove_empty_dirs(p, false, &c.exclude, &kept, me, far, &touched.borrow());
-        }
+        if !delete { walk_as(p, &c.exclude, &kept, me, &mut |fp, fm| s.file(fp, fm, far, cnt)); continue; }
+        s.clear(p, true, far, cnt);
+        // the picked folder goes too, once it's empty (only empty folders are removed)
+        if !cnt.cancelled() { remove_empty_dirs(p, false, &c.exclude, &kept, me, far, &s.touched); }
     }
+    s.finish(cnt);
 }
 
 // AI chats picked by pile or by chat: only what's older than the age, whatever is picked.
@@ -737,25 +876,16 @@ fn process_chats(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter) {
     let (me, root_user) = (uid(), is_root());
     let cutoff = SystemTime::now() - Duration::from_secs(c.age_minutes as u64 * 60);
     let picks: Vec<PathBuf> = c.picks.iter().cloned().collect();
-    let mut touched: HashSet<PathBuf> = HashSet::new();
+    let wants = |path: &Path, m: &fs::Metadata| -> bool {
+        crate::chats::picked(path, &picks) && !crate::chats::is_name_of_live_chat(path) && !keep::is_kept(path, &kept) && (root_user || m.uid() == me)
+    };
+    let mut s = Sweep::new(&c.exclude, &kept, &wants, delete, to_trash, true);
     for root in &c.roots {
         if cnt.cancelled() { break; }
         if !is_dir(root) || !is_safe_root(root, false, false) || keep::is_kept(root, &kept) { continue; }
-        walk_as(root, &c.exclude, &kept, me, &mut |path: &Path, m: &fs::Metadata| {
-            if cnt.cancelled() || !crate::chats::picked(path, &picks) || crate::chats::is_name_of_live_chat(path) { return; }
-            if keep::is_kept(path, &kept) || (!root_user && m.uid() != me) { return; }
-            if age_time(m) >= cutoff { if delete { cnt.skipped += 1; } return; }
-            let size = size_of(m);
-            if !delete { cnt.files += 1; cnt.put(path, m.dev(), size); return; }
-            let ok = if to_trash { trash(path) } else { fs::remove_file(path).is_ok() };
-            if ok {
-                cnt.files += 1;
-                if let Some(d) = path.parent() { touched.insert(d.to_path_buf()); }
-                if to_trash { cnt.trashed += size } else { cnt.bytes += size }
-            } else { cnt.skipped += 1; }
-            if let Some(f) = cnt.on_item.as_mut() { f(path, size, ok, to_trash); }
-        });
-        if delete { remove_empty_dirs(root, true, &c.exclude, &kept, me, SystemTime::UNIX_EPOCH, &touched); }   // only folders this clean emptied
+        if !delete { walk_as(root, &c.exclude, &kept, me, &mut |p, m| s.file(p, m, cutoff, cnt)); continue; }
+        s.clear(root, false, cutoff, cnt);
+        remove_empty_dirs(root, true, &c.exclude, &kept, me, SystemTime::UNIX_EPOCH, &s.touched);   // only folders this clean emptied
     }
 }
 
