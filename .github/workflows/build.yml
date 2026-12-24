@@ -44,7 +44,12 @@ jobs:
             open "build/Space Hunter.app" --args --test-run "$@"
             sleep 12
             screencapture -x "build/screenshot-$name.png" || true
-            pgrep -lf SpaceHunter || { echo "App did not stay running"; exit 1; }
+            pgrep -lf SpaceHunter || { echo "App did not stay running: $name"; sleep 15; tail -n +2 ~/Library/Logs/DiagnosticReports/SpaceHunter*.ips | python3 -c '
+          import json,sys
+          r=json.load(sys.stdin); print(r.get("exception"), r.get("termination"), r.get("asi"))
+          for t in r["threads"]:
+              if t.get("triggered"):
+                  for f in t["frames"][:45]: print(r["usedImages"][f["imageIndex"]].get("name"), f.get("symbol"), f.get("sourceFile"), f.get("sourceLine"))'; exit 1; }
             pkill -f "Space Hunter.app" || true; sleep 2
           }
           shot main
