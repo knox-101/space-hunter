@@ -331,6 +331,22 @@ pub mod theme {
     }
 }
 
+const APP_ID: &str = "io.github.knox101.SpaceHunter";
+
+// After an update the new copy starts while the old one is still closing. GTK would hand over to the old copy and end
+// this one, leaving nothing open, so give it a moment to go. A copy that stays open is simply brought to the front.
+fn wait_for_old_copy() {
+    use gtk::gio;
+    let Ok(bus) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) else { return };
+    for _ in 0..15 {
+        let open = bus.call_sync(Some("org.freedesktop.DBus"), "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner",
+                                 Some(&(APP_ID,).to_variant()), None, gio::DBusCallFlags::NONE, 1000, gio::Cancellable::NONE)
+            .ok().and_then(|v| v.child_value(0).get::<bool>()).unwrap_or(false);
+        if !open { return; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 fn main() -> glib::ExitCode {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--version") {
@@ -392,7 +408,8 @@ fn main() -> glib::ExitCode {
     let quit_after: Option<u32> = args.iter().position(|a| a == "--quit-after").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok());
 
     load_fonts();
-    let app = gtk::Application::builder().application_id("io.github.knox101.SpaceHunter").build();
+    wait_for_old_copy();
+    let app = gtk::Application::builder().application_id(APP_ID).build();
     // test hook for screenshots: --theme light|dark (this run only)
     if let Some(t) = args.iter().position(|a| a == "--theme").and_then(|i| args.get(i + 1)) { theme::force(t == "dark"); }
     app.connect_startup(|_| theme::init());
