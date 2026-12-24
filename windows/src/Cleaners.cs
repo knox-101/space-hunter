@@ -45,6 +45,10 @@ namespace SpaceHunter
                         if (!c.Roots.Contains(e, StringComparer.OrdinalIgnoreCase)) c.Roots.Add(e);
                 c.Note = Str(d, "note") ?? ""; c.Short = Str(d, "short") ?? "";
                 c.What = Str(d, "what") ?? ""; c.Deletes = Str(d, "deletes") ?? "";
+                c.KeepIf = Str(d, "keep"); c.Plain = Str(d, "plain"); c.ByChat = Str(d, "view") == "chats"; c.Used = Str(d, "used"); c.OwnFilesStay = Bool(d, "ownFilesStay");
+                foreach (var t in Strs(d, "titles"))   // plain names for files whose own names say nothing: "pattern|title", first match wins; # is a number, ? one letter or digit
+                { var k = Environment.ExpandEnvironmentVariables(t).Split('|'); c.Titles.Add(new KeyValuePair<System.Text.RegularExpressions.Regex, string>(new System.Text.RegularExpressions.Regex("^" + System.Text.RegularExpressions.Regex.Escape(k[0]).Replace("\\*", ".*").Replace("\\#", "[0-9]+").Replace("\\?", "[A-Za-z0-9_]") + "$", System.Text.RegularExpressions.RegexOptions.IgnoreCase), k[1])); }
+                object names; if (d.TryGetValue("names", out names)) foreach (var n in (Dictionary<string, object>)names) c.Names[n.Key] = (string)n.Value;
                 c.SafeText = Str(d, "safe") ?? ""; c.After = Str(d, "after") ?? "";
                 list.Add(c);
             }
@@ -71,6 +75,8 @@ namespace SpaceHunter
                 .Replace("%PROGRAMFILES(X86)%", Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86))
                 .Replace("%PROGRAMFILES%", Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles))
                 .Replace("%SYSTEMDRIVE%", Path.GetPathRoot(Engine.W).TrimEnd('\\'));
+            foreach (var m in new[] { "CLAUDE", "CODEX", "HF", "DOWNLOADS" })
+                if (p.Contains("%MOVED_" + m + "%")) { string at = Moved.Of(m); if (at == null) return new string[0]; p = p.Replace("%MOVED_" + m + "%", at); }
             p = Environment.ExpandEnvironmentVariables(p);
             if (p.Contains("%")) return new string[0];   // an unknown variable: never guess
             if (p.IndexOfAny(new[] { '*', '?' }) < 0) return new[] { p };

@@ -3,6 +3,18 @@
 All notable changes to Space Hunter. Versions follow [semantic versioning](https://semver.org): the last number is
 for fixes, the middle number is for new features, and the first number is for big changes.
 
+## 1.7.0 (2026-12-24)
+
+See what a clean would delete before you press Clean.
+
+- **Click an item and its row explains it.** The panel beside it lists the files, biggest first. Folders open in place,
+  and you can untick a single file inside a ticked folder.
+- **Old AI chats are listed by name**, apart from the logs their helpers made, which you'll hardly ever need.
+- **The Recycle Bin / Trash shows what's in it.**
+- **Every disk has its own line**, with its free space now and after cleaning. The free-space graph is gone.
+- **Safer:** documents, photos and videos lying loose in Temp are never cleaned, and a file you kept stays kept for the
+  whole clean, even if you untick it while the clean runs.
+
 ## 1.6.7 (2026-11-24)
 
 - **While the scan runs, the display says how far it has got.** Beside the number it now reads "measuring every item",

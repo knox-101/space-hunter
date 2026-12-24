@@ -10,8 +10,37 @@
         "$TMPDIR"
       ],
       "short": "Apps recreate what they need",
+      "plain": "Files apps made while working and left behind.",
+      "ownFilesStay": true,
+      "titles": [
+        "playwright-artifacts-*|Test browser leftovers",
+        "playwright_*dev_profile-*|Test browser leftovers",
+        "puppeteer_dev_*|Test browser leftovers",
+        ".org.chromium.Chromium.*|Browser leftovers",
+        ".com.google.Chrome.*|Browser leftovers",
+        "claude|Claude Code's working files",
+        "claude-*-cwd|Claude Code's working files",
+        "codex|Codex's working files",
+        "node-compile-cache|Node.js cache",
+        "npm-#-*|npm leftovers",
+        "pip-install-*|Python installer leftovers",
+        "pip-unpack-*|Python installer leftovers",
+        "pip-build-*|Python installer leftovers",
+        "pip-req-*|Python installer leftovers",
+        "pip-ephem-*|Python installer leftovers",
+        "_MEI??????|An app unpacked to run",
+        "go-build*|Go build leftovers",
+        "xcrun_db*|Xcode's list of its tools",
+        "NSIRD_*|Mac app leftovers",
+        "TemporaryItems|Mac app leftovers",
+        "com.apple.*|macOS working files",
+        "*.log|App log",
+        "tmp????????|Unnamed temporary files",
+        "*.tmp|Unnamed temporary file"
+      ],
+      "keep": "Safe to delete. Apps make new ones when they need them.",
       "what": "Your private temporary folder. Apps, installers and AI agents such as Claude Code or Codex write scratch files here while they work.",
-      "deletes": "Files not changed within the age you set.",
+      "deletes": "Files not changed within the age you set. Documents, photos and videos lying directly in it are left alone; ones inside its folders are not.",
       "safe": "Yes. On a Mac, open files can still be deleted, so keep the age at an hour or more.",
       "after": "Apps recreate what they need. macOS also clears this folder itself on restart."
     },
@@ -32,6 +61,8 @@
         "com.spotify.client"
       ],
       "short": "Apps rebuild them; nothing you made",
+      "plain": "Copies apps saved so they open and load faster.",
+      "keep": "Comes back by itself. Apps are slower once.",
       "what": "~/Library/Caches: each app's disposable cache (browsers, Homebrew downloads, pip, Yarn and more).",
       "deletes": "Everything inside, except a few system caches that macOS protects.",
       "safe": "Yes. Caches are rebuildable by definition. Quit big apps first.",
@@ -46,6 +77,8 @@
         "~/Library/Logs"
       ],
       "short": "Old crash reports are gone",
+      "plain": "Notes and crash reports apps wrote about themselves.",
+      "keep": "Safe to delete. Apps write new ones.",
       "what": "~/Library/Logs: app logs and crash reports.",
       "deletes": "All log files and crash reports.",
       "safe": "Yes.",
@@ -194,6 +227,8 @@
         "~/.npm/_cacache"
       ],
       "short": "Packages re-download on next install",
+      "plain": "JavaScript packages npm downloaded.",
+      "keep": "Comes back by itself on the next install.",
       "what": "npm's download cache: a copy of every package you or an AI agent installed.",
       "deletes": "~/.npm/_cacache. Same as 'npm cache clean --force'.",
       "safe": "Yes. Projects' node_modules folders are untouched.",
@@ -208,6 +243,8 @@
         "~/.cache/uv"
       ],
       "short": "Python packages re-download on next install",
+      "plain": "Python packages uv downloaded.",
+      "keep": "Comes back by itself on the next install.",
       "what": "uv's download and build cache (pip's lives in App caches).",
       "deletes": "~/.cache/uv. Same as 'uv cache clean'.",
       "safe": "Yes.",
@@ -222,6 +259,8 @@
         "~/Library/Developer/Xcode/DerivedData"
       ],
       "short": "Next build of each project is a full build",
+      "plain": "Build files Xcode made for your projects.",
+      "keep": "Comes back by itself. The next build is slower.",
       "what": "Intermediate build files Xcode creates for every project you've built. Often 10+ GB.",
       "deletes": "Everything in DerivedData.",
       "safe": "Yes. Xcode's own advice for odd build errors is to delete it.",
@@ -238,6 +277,8 @@
         "~/Library/Application Support/Steam/appcache/httpcache"
       ],
       "short": "Streams again; offline songs may re-download",
+      "plain": "Songs and store pages Spotify and Steam saved.",
+      "keep": "Comes back by itself. Keep it if you need Spotify's offline songs soon.",
       "what": "Spotify's streaming cache and Steam's web cache. Spotify's can grow to several GB and can hold songs saved for offline listening.",
       "deletes": "Those cache folders.",
       "safe": "Yes, if you don't mind re-downloading offline songs.",
@@ -245,7 +286,7 @@
     },
     {
       "id": "vm",
-      "name": "AI agent VM images (e.g. Claude Cowork)",
+      "name": "Claude Cowork's virtual computer",
       "level": "review",
       "age": "0",
       "paths": [
@@ -253,9 +294,18 @@
         "~/Library/Application Support/Claude*/*/vm_bundles"
       ],
       "short": "Re-downloads (~10 GB) when next needed",
+      "plain": "For Claude Cowork.",
+      "used": "claudevm.bundle/sessiondata.img|Its work disk last changed",
+      "keep": "Fine to delete if you don't use Cowork, but Claude may download it again. Files saved only inside it are lost.",
+      "names": {
+        "claudevm.bundle": "Cowork's virtual computer|The system Claude runs its tasks in",
+        "rootfs.img": "Its system disk|Downloads again",
+        "rootfs.img.zst": "The system disk, as downloaded",
+        "sessiondata.img": "Its work disk|May hold files that don't come back"
+      },
       "what": "Some AI desktop apps run agent tasks inside a Linux virtual machine (for example Claude's Cowork).",
       "deletes": "The virtual-machine image folders.",
-      "safe": "Safe, but costly: the app downloads it again. Quit the app first.",
+      "safe": "Mostly, but costly: the app downloads the system again, often at its next start. Your Cowork chats are kept elsewhere, but files a task left only inside the machine don't come back. Quit the app first: a Mac lets files be deleted while an app is using them.",
       "after": "The first agent task afterwards waits for the download."
     },
     {
@@ -265,9 +315,16 @@
       "age": "0",
       "paths": [
         "~/.cache/huggingface",
-        "~/.cache/torch"
+        "~/.cache/torch",
+        "$MOVED_HF/hub"
       ],
       "short": "Models re-download when used",
+      "plain": "AI models and data that Python tools downloaded.",
+      "keep": "Fine to delete, unless you need them offline.",
+      "names": {
+        "hub": "Downloaded models and data|Open it to see each one",
+        "xet": "Download cache"
+      },
       "what": "AI models and datasets downloaded by Python tools (Hugging Face, PyTorch). Some are many GB each.",
       "deletes": "Everything in those model caches.",
       "safe": "Only if you don't need them offline.",
@@ -282,6 +339,8 @@
         "~/.cache/codex-runtimes"
       ],
       "short": "Tools re-download when needed",
+      "plain": "Extra programs that AI tools such as Codex downloaded.",
+      "keep": "Comes back by itself when the tool needs it.",
       "what": "Runtime environments that command-line AI tools such as Codex download for themselves.",
       "deletes": "~/.cache/codex-runtimes.",
       "safe": "Yes.",
@@ -296,6 +355,8 @@
         "~/.npm/_npx"
       ],
       "short": "Tools re-download on next start",
+      "plain": "Small tools that AI apps and npx downloaded.",
+      "keep": "Comes back by itself. Quit your AI tools first.",
       "what": "Packages fetched by 'npx', including MCP servers that AI agents such as Claude or Codex start.",
       "deletes": "~/.npm/_npx.",
       "safe": "Yes, if those tools aren't running. Quit your AI tools first.",
@@ -310,6 +371,8 @@
         "~/Library/Caches/ms-playwright"
       ],
       "short": "Browsers re-download when needed",
+      "plain": "Spare browsers that automation tools downloaded.",
+      "keep": "Comes back by itself when a tool needs it.",
       "what": "Browser builds downloaded for browser-automation tools, which AI agents often use.",
       "deletes": "~/Library/Caches/ms-playwright.",
       "safe": "Yes, if no automation is running.",
@@ -324,6 +387,8 @@
         "~/Library/pnpm/store"
       ],
       "short": "Packages re-download on next install",
+      "plain": "Code packages your JavaScript projects share.",
+      "keep": "Comes back by itself on the next install. Projects keep working.",
       "what": "pnpm keeps one shared copy of every package your projects use and links projects to it.",
       "deletes": "The whole store. Projects you already installed keep working, because their files are linked, not copied.",
       "safe": "Yes, but 'pnpm store prune' is gentler: it only removes packages no project uses.",
@@ -338,6 +403,8 @@
         "~/.gradle/caches"
       ],
       "short": "Next build is slow and needs internet",
+      "plain": "Downloads for Android and Java projects.",
+      "keep": "Comes back by itself, but the next build is slow.",
       "what": "Libraries Gradle downloaded for Android or Java projects.",
       "deletes": "~/.gradle/caches.",
       "safe": "Yes.",
@@ -352,6 +419,8 @@
         "~/.m2/repository"
       ],
       "short": "Next build re-downloads libraries",
+      "plain": "Downloads for Java projects.",
+      "keep": "Comes back by itself. Keep it if you installed your own libraries here.",
       "what": "Maven's local repository: every Java library your builds downloaded.",
       "deletes": "Everything in ~/.m2/repository. Your settings file is kept.",
       "safe": "Yes, unless you installed your own libraries there with 'mvn install'.",
@@ -366,6 +435,8 @@
         "~/.nuget/packages"
       ],
       "short": "Packages restore on next build",
+      "plain": "Downloads for .NET projects.",
+      "keep": "Comes back by itself on the next build.",
       "what": "Packages NuGet downloaded for .NET projects.",
       "deletes": "~/.nuget/packages.",
       "safe": "Yes.",
@@ -382,6 +453,8 @@
         "~/.cargo/git/checkouts"
       ],
       "short": "Next build re-downloads crates",
+      "plain": "Downloads for Rust projects.",
+      "keep": "Comes back by itself on the next build.",
       "what": "Cargo keeps every crate it downloaded, both packed and unpacked.",
       "deletes": "The registry cache, unpacked sources and git checkouts. Installed tools in ~/.cargo/bin are kept.",
       "safe": "Yes.",
@@ -396,6 +469,8 @@
         "~/go/pkg/mod"
       ],
       "short": "Next build re-downloads modules",
+      "plain": "Downloads for Go projects.",
+      "keep": "Comes back by itself on the next build.",
       "what": "Every Go module your builds downloaded.",
       "deletes": "Everything in ~/go/pkg/mod. Same as 'go clean -modcache'.",
       "safe": "Yes.",
@@ -414,6 +489,8 @@
         "~/.conda/pkgs"
       ],
       "short": "New environments re-download packages",
+      "plain": "Python packages conda downloaded.",
+      "keep": "Downloads again, but environments that link to these packages can break.",
       "what": "conda keeps every package it downloaded, packed and unpacked, in a pkgs folder.",
       "deletes": "Everything in the pkgs folders.",
       "safe": "Usually, but 'conda clean --all' is the gentler way: environments that link to these packages can break.",
@@ -430,6 +507,8 @@
         "~/Library/Application Support/Epic/UnrealEngine/Common/DerivedDataCache"
       ],
       "short": "Projects open slower once while it rebuilds",
+      "plain": "Files Unity and Unreal made to open projects faster.",
+      "keep": "Comes back by itself. Projects open slowly once.",
       "what": "Unity keeps downloaded packages and Asset Store downloads; Unreal keeps a shared cache of compiled shaders and assets (DerivedDataCache), often many GB.",
       "deletes": "Those cache folders. Your projects are untouched.",
       "safe": "Yes. Close the editors first.",
@@ -445,6 +524,8 @@
         "~/.android/cache"
       ],
       "short": "Virtual phones boot fully once",
+      "plain": "Saved states that let virtual phones start fast.",
+      "keep": "Virtual phones stay; saved snapshots don't come back.",
       "what": "The Android emulator saves a snapshot of each virtual phone so it starts fast. Each can be several GB.",
       "deletes": "The snapshots and the emulator cache. The virtual phones themselves and their apps are kept.",
       "safe": "Yes. Close the emulator first.",
@@ -460,6 +541,8 @@
         "~/Library/Developer/CoreSimulator/Caches"
       ],
       "short": "Re-copied next time you debug a device",
+      "plain": "Files Xcode copied from iPhones you tested on, and simulator caches.",
+      "keep": "Comes back by itself when you connect a device again.",
       "what": "Symbols Xcode copies from every iOS version you've debugged on, plus simulator caches. Often several GB per version.",
       "deletes": "iOS DeviceSupport and CoreSimulator caches.",
       "safe": "Yes. Simulators themselves are untouched.",
@@ -475,25 +558,32 @@
         "~/.Trash"
       ],
       "short": "Nothing can be restored",
+      "keep": "Doesn't come back. Look through the Trash first.",
       "what": "Files you moved to the Trash.",
-      "deletes": "Everything in your Trash. macOS may ask for Full Disk Access to read it.",
+      "deletes": "Everything in the Trash on this Mac's own disk. Files you deleted on other disks stay in those disks' Trash. macOS may ask for Full Disk Access to read it.",
       "safe": "Only if you're sure; this is permanent.",
       "after": "Nothing can be restored."
     },
     {
       "id": "transcripts",
-      "name": "Old AI agent chat history (Claude Code, Codex)",
+      "view": "chats",
+      "name": "Old AI chats (Claude Code, Codex)",
       "level": "caution",
       "age": "14d",
       "paths": [
         "~/.claude/projects",
         "~/.claude/file-history",
-        "~/.codex/sessions"
+        "~/.codex/sessions",
+        "$MOVED_CLAUDE/projects",
+        "$MOVED_CLAUDE/file-history",
+        "$MOVED_CODEX/sessions"
       ],
       "exclude": [
         "memory"
       ],
-      "short": "Those chats can't be resumed; memory kept",
+      "short": "Once deleted, you can't reopen them",
+      "plain": "Conversations saved by Claude Code and Codex.",
+      "keep": "Check first. Once deleted, they're gone.",
       "what": "AI coding agents such as Claude Code (~/.claude) and Codex (~/.codex) save every conversation, sub-tasks and big tool outputs, plus checkpoints for undo.",
       "deletes": "Conversation and checkpoint files not changed within the age you set. Agents' memory folders (such as Claude's memory) are always skipped.",
       "safe": "Only for conversations you'll never reopen. Recent ones are protected by the age rule.",
@@ -501,7 +591,7 @@
     },
     {
       "id": "scratch",
-      "name": "Old AI agent workspaces (e.g. Claude 'No folder')",
+      "name": "Folders from old AI chats (Claude)",
       "level": "caution",
       "kind": "subfolders",
       "age": "14d",
@@ -509,7 +599,9 @@
         "~/Library/Application Support/Claude*/scratch-workspaces/*/*",
         "~/Library/Application Support/Claude*/*/scratch-workspaces/*/*"
       ],
-      "short": "Their files are gone for good",
+      "short": "Once deleted, they're gone. May hold real work",
+      "plain": "Files from Claude chats that weren't tied to a folder.",
+      "keep": "Check first. Some may be your work, and it won't come back.",
       "what": "When an AI agent session starts without a chosen folder (for example a Claude 'No folder' session), the app makes a private folder for it.",
       "deletes": "Whole session folders where nothing changed within the age you set.",
       "safe": "CAREFUL: these can hold real work. Check the folders below, or keep the ones you want.",
@@ -525,6 +617,8 @@
         "~/Library/Application Support/MobileSync/Backup"
       ],
       "short": "Old backups go for good",
+      "plain": "Full copies of your iPhone or iPad, kept on this Mac.",
+      "keep": "Check first. Once deleted, you can't restore a device from them.",
       "what": "Every time a Mac backs up an iPhone or iPad, it keeps a full copy of the device here. Each backup can be 10-100 GB, and backups of old devices are never removed.",
       "deletes": "Whole backups that haven't changed within the age you set (90 days by default). Newer backups are kept.",
       "safe": "Only if those devices are backed up to iCloud, or you no longer need them. Check under Finder > your device > Manage Backups.",
@@ -552,6 +646,8 @@
       ],
       "topLevelOnly": true,
       "short": "Installers and archives only, top level",
+      "plain": "Installers and zips left in your Downloads folder.",
+      "keep": "Check first. Keep any zip you have no other copy of.",
       "what": "Disk images, installers and archives that pile up in Downloads after you've installed or unpacked them.",
       "deletes": "Only .dmg, .pkg, .zip, .7z, .rar, .iso and similar files sitting directly in Downloads, untouched for the age you set (30 days by default). Sub-folders and every other file type are never touched.",
       "safe": "Usually. Check the folder first if you keep installers you can't download again.",

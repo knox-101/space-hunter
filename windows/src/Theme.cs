@@ -199,7 +199,7 @@ namespace SpaceHunter
         {
             return l == Level.Safe ? "Caches, temp files and leftovers that apps and Windows rebuild or no longer need. Your files, logins and passwords aren't touched."
                  : l == Level.Review ? "Things that download again when they're needed, or history you might still want."
-                 : "Old AI agent chats and workspaces, old installers in Downloads, and folders you added. Nothing here is ticked for you.";
+                 : "Old AI chats and the files they made, old installers in Downloads, and folders you added. Nothing here is ticked for you.";
         }
 
         // the one thing to do in each section, on its own highlighted line

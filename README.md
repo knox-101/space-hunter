@@ -31,13 +31,11 @@ hand as above; it keeps your settings, and updates install by themselves after t
   downloads, folders you added; these may include your work, so check each one first). The three sections sit on a
   rail at the top, each with its size, what's in it, how much of it is ticked and a box to tick or untick the whole
   section; each one opens with a single line on what to do with it.
-- **Explains each one**: click a row to see, in three short lines, what it is, what goes and what happens after
-  (more if you want it). Things that fill up over time (Temp, logs, Downloads) let you choose "only older than N"
-  or "everything"; caches are simply cleaned whole.
-- **What's inside**: every item lists the folders and files it would clean, with their sizes. Its ticks follow the age you choose:
-  files too new for it show unticked, and a folder with some newer files shows a dash. Untick anything that
-  should always stay, or leave an item unticked and tick just the files you want gone: the item then shows ticked,
-  with a small note like "25 of 312 files · 40 MB of 1.2 GB", and only those go, in that one clean. Select all / Clear, folders to open, Back.
+- **Explains each one**: click a row to see what the files are and what you'd lose. Things that fill up over time
+  (Temp, logs, Downloads) let you choose "only older than N" or "everything".
+- **Lists the files**, biggest first, before anything is deleted. Untick what should always stay, or tick only the
+  ones you want gone. Old AI chats show by name, and the Recycle Bin / Trash shows what's in it.
+- **Counts every disk**: free space now and after cleaning, for each one.
 - **Asks before cleaning**. **Permanently delete** is chosen to start with, and **Recycle Bin / Trash** is one click
   away, for any clean. It shows each file as it goes; at the end your drive appears as a ring, the space you freed
   crumbles out of it, and a short list says what went.
@@ -45,6 +43,8 @@ hand as above; it keeps your settings, and updates install by themselves after t
   updates ask for your password once.
 - **Storage map**: see how your whole disk is split up, folder by folder, on any drive (about 10 seconds for a full
   Windows drive), and add a cache folder to the cleanup list from there.
+
+![Old AI chats, listed by name](docs/screenshots/windows-item-panel.png)
 
 ![The Storage map](docs/screenshots/windows-space-map.png)
 

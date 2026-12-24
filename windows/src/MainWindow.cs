@@ -15,17 +15,44 @@ using System.Windows.Forms;
 namespace SpaceHunter
 {
     // The dark display: the number you get back, the disk as one bar with a clear legend, and the history.
+    // One line of the top panel: a disk, or the ones past the third together
+    class DiskLine { public int At; public string Letter; public long Free, Total, Ticked, Unticked; public int More; }
+
     class DisplayPanel : Canvas
     {
-        public long Selected, ReviewUnticked, Free, Total, FreedAll;
-        public int Cleans;
-        public bool Scanning, Compact, OnlySafe = true;
+        public long Selected, ReviewUnticked, Free, FreedAll;
+        public List<DiskLine> Lines = new List<DiskLine>();
+        const float RowH = 22;
+        float BarY { get { return Slim ? 98 : Compact ? 112 : 142; } }
+        public bool Scanning, Compact, Slim, OnlySafe = true;
         public int ScanDone, ScanTotal;   // items measured so far, while scanning
-        public List<KeyValuePair<DateTime, long>> History = new List<KeyValuePair<DateTime, long>>();
-        Font fLabel = Theme.CSemi(11f), fHist = Theme.CSemi(10f), fBig = Theme.CDisplay(50f), fUnit = Theme.CDisplay(20f), fDisk = Theme.CSans(11f),
-             fLegend = Theme.CSemi(10.5f), fSmall = Theme.CSans(9.5f);
+        public Category Risk; public int MoreRisks;   // the biggest ticked item that isn't simply safe, and how many others
+        public event Action<Category> RiskClicked;
+        public RectangleF RiskAt; bool overRisk;
+        public string RiskText
+        {
+            get
+            {
+                if (Risk == null) return "Some ticked items need a look first";
+                string size = Risk.CleanBytes > 0 ? ", " + Engine.Fmt(Risk.CleanBytes) : "";
+                return "Includes " + (Risk.Kind == Kind.RecycleBin ? "your " : "") + Risk.Name + size + (MoreRisks > 0 ? ", and " + MoreRisks + " more to check" : "");
+            }
+        }
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            bool on = RiskAt.Contains(X(e), Y(e)); if (on != overRisk) { overRisk = on; Cursor = on ? Cursors.Hand : Cursors.Default; Invalidate(); }
+            base.OnMouseMove(e);
+        }
+        protected override void OnMouseLeave(EventArgs e) { if (overRisk) { overRisk = false; Cursor = Cursors.Default; Invalidate(); } base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left && Risk != null && RiskAt.Contains(X(e), Y(e)) && RiskClicked != null) RiskClicked(Risk);
+            base.OnMouseDown(e);
+        }
+        Font fLabel = Theme.CSemi(11f), fBig = Theme.CDisplay(50f), fUnit = Theme.CDisplay(20f), fRow = Theme.CSemi(10.5f),
+             fLegend = Theme.CSemi(10.5f);
 
-        public float DesignHeight { get { return Compact ? 172 : 206; } }
+        public float DesignHeight { get { float h = Slim ? 146 : Compact ? 172 : 206; return Lines.Count > 1 ? Math.Max(h, BarY + RowH * Lines.Count + 6) : h; } }   // each disk past two adds a line, so the number never shrinks
 
         // while the items are measured: one turning ring beside the number, moved by the clock (~60 fps)
         readonly System.Windows.Forms.Timer spinTick = new System.Windows.Forms.Timer { Interval = 16 };
@@ -47,108 +74,125 @@ namespace SpaceHunter
             var far = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Far }; far.FormatFlags |= StringFormatFlags.NoWrap;
             using (var b = new SolidBrush(Color.FromArgb(0xB4, 0xB1, 0xAA)))
             {
-                g.DrawString("Space to free up", fLabel, b, pad, 13, StringFormat.GenericTypographic);   // starts on the bar's edge
-                var dl = "Disk " + Path.GetPathRoot(Engine.W).TrimEnd('\\');
-                g.DrawString(dl, fLabel, b, new RectangleF(pad, 13, right - pad, 24), far);
+                g.DrawString(Lines.Count > 1 ? "Space to free up, all disks" : "Space to free up", fLabel, b, pad, Slim ? 8 : 13, StringFormat.GenericTypographic);   // starts on the bar's edge
             }
-            string num, unit; Theme.SizeParts(Selected, out num, out unit);
+            RiskAt = RectangleF.Empty;
+            float up = Slim ? 9 : 0; string num, unit; Theme.SizeParts(Selected, out num, out unit);
             using (var b = new SolidBrush(Theme.Orange))
             {
                 var ns = g.MeasureString(num, fBig);
-                g.DrawString(num, fBig, b, pad - 12.5f, 30);   // the digits start on the label's and the bar's edge
-                g.DrawString(unit, fUnit, b, pad - 12.5f + ns.Width - 8, 30 + ns.Height - g.MeasureString(unit, fUnit).Height - 13);
+                g.DrawString(num, fBig, b, pad - 12.5f, 30 - up);   // the digits start on the label's and the bar's edge
+                g.DrawString(unit, fUnit, b, pad - 12.5f + ns.Width - 8, 30 - up + ns.Height - g.MeasureString(unit, fUnit).Height - 13);
                 // beside the number: what kind of space it is, and what else is there if you look
                 if (Scanning)
                 {
                     // the same two lines as the "all safe to clean" text that replaces it, starting on the same edge:
                     // what's happening, then a text-sized ring with how far it has got (nothing moves when it ends)
                     float tx = pad - 12.5f + ns.Width - 8 + g.MeasureString(unit, fUnit).Width + 14, rr = 6f;
-                    using (var ib = new SolidBrush(Theme.DisplayInk)) g.DrawString("measuring every item", fLegend, ib, tx, 44);
+                    using (var ib = new SolidBrush(Theme.DisplayInk)) g.DrawString("measuring every item", fLegend, ib, tx, 44 - up);
                     var lh = g.MeasureString("Ag", fLegend).Height;
                     float gx = tx + g.MeasureString("Ag", fLegend).Width - g.MeasureString("Ag", fLegend, PointF.Empty, StringFormat.GenericTypographic).Width;   // where GDI+ puts the first letter
-                    float cx = gx + rr, cy = 64 + lh / 2 + 0.5f;
+                    float cx = gx + rr, cy = 64 - up + lh / 2 + 0.5f;
                     var old = g.SmoothingMode; g.SmoothingMode = SmoothingMode.AntiAlias;
                     using (var pen = new Pen(Theme.DisplayTrack, 2f)) g.DrawEllipse(pen, cx - rr, cy - rr, 2 * rr, 2 * rr);
                     using (var pen = new Pen(Theme.Orange, 2f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                         g.DrawArc(pen, cx - rr, cy - rr, 2 * rr, 2 * rr, (float)(spin.Elapsed.TotalSeconds * 300 % 360), 110);
                     g.SmoothingMode = old;
                     if (ScanTotal > 0)
-                        using (var mb = new SolidBrush(Theme.DisplayMuted)) g.DrawString(ScanDone + " of " + ScanTotal + " items", fLegend, mb, cx + rr + 5, 64);
+                        using (var mb = new SolidBrush(Theme.DisplayMuted)) g.DrawString(ScanDone + " of " + ScanTotal + " items", fLegend, mb, cx + rr + 5, 64 - up);
                 }
                 if (!Scanning && Selected > 0)
                 {
                     float tx = pad - 12.5f + ns.Width - 8 + g.MeasureString(unit, fUnit).Width + 14;
-                    using (var ib = new SolidBrush(Theme.DisplayInk)) g.DrawString(OnlySafe ? (FreedAll == 0 ? "all safe to clean  ·  press Clean to start" : "all safe to clean") : "includes items to check first", fLegend, ib, tx, 44);
-                    if (ReviewUnticked > 0)
-                        using (var mb = new SolidBrush(Theme.DisplayMuted)) g.DrawString("+ " + Engine.Fmt(ReviewUnticked) + " more you can check yourself", fLegend, mb, tx, 64);
-                }
-            }
-            string disk = Total > 0 ? Engine.Fmt(Free) + " free of " + Engine.Fmt(Total) : "";
-            using (var b = new SolidBrush(Color.FromArgb(0xB4, 0xB1, 0xAA))) g.DrawString(disk, fDisk, b, new RectangleF(pad, 35, right - pad, 24), far);
-
-            // history: free space over time + everything freed so far
-            if (History.Count >= 2)
-            {
-                var pts = History.Skip(Math.Max(0, History.Count - 60)).ToList();
-                // short windows (125% and 150% scaling) get a shorter line, with its label beside it
-                float sw = Compact ? 120 : 170, sh = Compact ? 16 : 26, sx = right - 3 - sw, sy = Compact ? 80 : 66;   // the dot (radius 3) ends on `right`
-                long mn = pts.Min(p => p.Value), mx = pts.Max(p => p.Value); if (mx == mn) mx = mn + 1;
-                var line = new List<PointF>();
-                for (int i = 0; i < pts.Count; i++)
-                    line.Add(new PointF(sx + sw * i / (pts.Count - 1), sy + sh - (float)(sh * (pts[i].Value - mn) / (double)(mx - mn))));
-                using (var pen = new Pen(Theme.DisplayInk, 1.5f)) g.DrawLines(pen, line.ToArray());
-                using (var b = new SolidBrush(Theme.DisplayInk)) { var lp = line[line.Count - 1]; g.FillEllipse(b, lp.X - 3, lp.Y - 3, 6, 6); }   // orange stays with what you get back
-                using (var b = new SolidBrush(Theme.DisplayMuted))
-                {
-                    var hl = "Free space since " + pts[0].Key.ToString("d MMM"); var hs = g.MeasureString(hl, fHist);
-                    if (Compact) g.DrawString(hl, fHist, b, sx - hs.Width - 10, sy + sh / 2 - hs.Height / 2);
-                    else g.DrawString(hl, fHist, b, new RectangleF(pad, sy + sh + 3, right - pad, 22), far);
-                }
-            }
-            if (FreedAll > 0)
-                using (var b = new SolidBrush(Theme.DisplayMuted))
-                {
-                    var fl = "Freed so far: " + Engine.Fmt(FreedAll) + " in " + Cleans + (Cleans == 1 ? " clean" : " cleans");
-                    g.DrawString(fl, fSmall, b, new RectangleF(pad, Compact ? 58 : 116, right - pad, 22), far);
-                }
-
-            // the disk: used | ticked (orange) | review first, not ticked (hatched) | free
-            float bx = pad, bw = W - 2 * pad, by = Compact ? 116 : 148, bh = 16;
-            using (var b = new SolidBrush(Theme.DisplayTrack)) g.FillRectangle(b, bx, by, bw, bh);
-            if (Total > 0)
-            {
-                double used = (double)(Total - Free) / Total;
-                double sel = Math.Min(used, (double)Selected / Total);
-                double rev = Math.Min(used - sel, (double)ReviewUnticked / Total);
-                float x0 = bx, w0 = (float)(bw * (used - sel - rev)), w1 = (float)(bw * sel), w2 = (float)(bw * rev);
-                if (Selected > 0 && w1 < 4) { w1 = 4; w0 = Math.Max(0, w0 - 4); }
-                if (ReviewUnticked > 0 && w2 < 4) { w2 = 4; w0 = Math.Max(0, w0 - 4); }
-                using (var b = new SolidBrush(Theme.DisplayUsed)) g.FillRectangle(b, x0, by, w0, bh);
-                using (var b = new SolidBrush(Theme.Orange)) g.FillRectangle(b, x0 + w0, by, w1, bh);
-                Theme.Hatch(g, new RectangleF(x0 + w0 + w1, by, w2, bh), Theme.Orange, Theme.DisplayTrack);
-                using (var pen = new Pen(Theme.Screen, 2)) { g.DrawLine(pen, x0 + w0, by, x0 + w0, by + bh); g.DrawLine(pen, x0 + w0 + w1, by, x0 + w0 + w1, by + bh); }
-                if (Selected > 0)   // a caret marks the part you get back, even when it's thin
-                    using (var b = new SolidBrush(Theme.Orange))
+                    using (var ib = new SolidBrush(Theme.DisplayInk))
                     {
-                        float cx = x0 + w0 + w1 / 2;
-                        g.FillPolygon(b, new[] { new PointF(cx - 6, by - 11), new PointF(cx + 6, by - 11), new PointF(cx, by - 3) });
+                        if (OnlySafe) g.DrawString(FreedAll == 0 ? "all safe to clean  ·  press Clean to start" : "all safe to clean", fLegend, ib, tx, 44 - up);
+                        else
+                        {
+                            // named, and a click opens it (its line stops short of the disk's name on the right)
+                            using (var cut = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+                            {
+                                float room = right - 140 - tx, tw = Math.Min(room, g.MeasureString(RiskText, fLegend).Width + 1);
+                                g.DrawString(RiskText, fLegend, ib, new RectangleF(tx, 44 - up, tw, 22), cut);
+                                if (Risk != null) { RiskAt = new RectangleF(tx, 42 - up, tw, 21); using (var pen = new Pen(overRisk ? Theme.DisplayInk : Theme.DisplayMuted, 1f)) g.DrawLine(pen, tx + 3, 62 - up, tx + 3 + Math.Min(tw - 7, g.MeasureString(RiskText, fLegend, PointF.Empty, StringFormat.GenericTypographic).Width), 62 - up); }
+                            }
+                        }
                     }
+                    if (ReviewUnticked > 0)
+                        using (var mb = new SolidBrush(Theme.DisplayMuted)) g.DrawString("+ " + Engine.Fmt(ReviewUnticked) + " more you can check yourself", fLegend, mb, tx, 66 - up);
+                }
             }
-            float lx = bx, ly = by + bh + 12;
-            lx = Legend(g, lx, ly, Theme.Orange, false, "Ticked: " + Engine.Fmt(Selected), Theme.DisplayInk);
-            lx = Legend(g, lx, ly, Theme.Orange, true, "Not ticked: " + Engine.Fmt(ReviewUnticked), Theme.DisplayInk);
-            lx = Legend(g, lx, ly, Theme.DisplayUsed, false, "Used", Theme.DisplayMuted);
-            Legend(g, lx, ly, Theme.DisplayTrack, false, "Free", Theme.DisplayMuted);
+            float bh = Slim ? 12 : 16, by = BarY; bool many = Lines.Count > 1;
+            var freed = FreedAll > 0 ? "You\u2019ve freed " + Engine.Fmt(FreedAll) + " so far" : "";
+            using (var mb = new SolidBrush(Theme.DisplayMuted))
+            using (var ib = new SolidBrush(Theme.DisplayInk))
+            {
+                if (many)
+                {
+                    // a line for each disk: its name and size, its bar, what's free now and after cleaning
+                    g.DrawString(freed, fRow, mb, new RectangleF(pad, Slim ? 9 : 14, right - pad, 22), far);
+                    float lw = LegendWidth(g); Legend(g, Legend(g, right - lw, 64 - up, false, "Ticked"), 64 - up, true, "Not ticked");
+                    float textW = 0; foreach (var d in Lines) textW = Math.Max(textW, g.MeasureString(Says(d), fRow, PointF.Empty, StringFormat.GenericTypographic).Width);
+                    for (int i = 0; i < Lines.Count; i++)
+                    {
+                        var d = Lines[i]; float y = by + i * RowH, ty = y - 2.5f;
+                        bool found = d.Ticked + d.Unticked > 0;
+                        if (d.More > 0) g.DrawString(d.More + " more disks", fRow, mb, pad, ty, StringFormat.GenericTypographic);
+                        else
+                        {
+                            g.DrawString(d.Letter == null ? "Network" : "Disk " + d.Letter, fRow, ib, pad, ty, StringFormat.GenericTypographic);
+                            if (d.Total > 0) { g.DrawString(Engine.Fmt(d.Total), fRow, mb, pad + 58, ty, StringFormat.GenericTypographic); Bar(g, new RectangleF(pad + 128, y, right - pad - 128 - textW - 18, 13), d); }
+                        }
+                        g.DrawString(Says(d), fRow, found ? ib : mb, new RectangleF(pad, ty, right - pad, 20), far);
+                    }
+                    return;
+                }
+                var one = Lines.FirstOrDefault(); if (one == null) return;
+                g.DrawString("Disk " + one.Letter.TrimEnd(':') + ", " + Engine.Fmt(one.Total), fLegend, mb, new RectangleF(pad, 44 - up, right - pad, 22), far);
+                g.DrawString(Says(one), fLegend, ib, new RectangleF(pad, 64 - up, right - pad, 22), far);
+                Bar(g, new RectangleF(pad, by, right - pad, bh), one);
+                float ly = by + bh + (Slim ? 9 : 12);
+                Legend(g, Legend(g, pad, ly, false, "Ticked"), ly, true, "Not ticked");
+                g.DrawString(freed, fRow, mb, new RectangleF(pad, ly + 1, right - pad, 22), far);
+            }
         }
 
-        float Legend(Graphics g, float x, float y, Color c, bool hatch, string text, Color ink)
+        // From 100 GB up, no decimals: "about 620 GB"
+        static string Round(long b) { return b >= 107374182400L && b < 1073688136909L ? (b / 1073741824.0).ToString("0", System.Globalization.CultureInfo.InvariantCulture) + " GB" : Engine.Fmt(b); }
+
+        // "about": files in use are skipped, and what goes to the Recycle Bin frees nothing yet
+        string Says(DiskLine d)
+        {
+            if (d.More > 0 || d.Total <= 0) return d.Ticked > 0 ? Engine.Fmt(d.Ticked) + " ticked" : d.Unticked > 0 ? Engine.Fmt(d.Unticked) + " not ticked" : Scanning ? "" : "nothing found";
+            string free = Round(d.Free) + " free";
+            if (Scanning) return free;
+            if (d.Ticked <= 0) return d.Unticked > 0 ? free : free + ", nothing found";
+            string after = Round(d.Free + d.Ticked);
+            return after == Round(d.Free) ? free + ", " + Engine.Fmt(d.Ticked) + " ticked" : free + "  \u2192  about " + after + " after cleaning";
+        }
+
+        // used | ticked (orange) | not ticked (hatched) | free. However little is ticked, it can be seen.
+        void Bar(Graphics g, RectangleF r, DiskLine d)
+        {
+            using (var b = new SolidBrush(Theme.DisplayTrack)) g.FillRectangle(b, r);
+            if (d.Total <= 0) return;
+            double used = (double)(d.Total - d.Free) / d.Total, sel = Math.Min(used, (double)d.Ticked / d.Total), rev = Math.Min(used - sel, (double)d.Unticked / d.Total);
+            float w0 = (float)(r.Width * (used - sel - rev)), w1 = (float)(r.Width * sel), w2 = (float)(r.Width * rev);
+            if (d.Ticked > 0 && w1 < 5) { w1 = 5; w0 = Math.Max(0, w0 - 5); }
+            if (d.Unticked > 0 && w2 < 5) { w2 = 5; w0 = Math.Max(0, w0 - 5); }
+            using (var b = new SolidBrush(Theme.DisplayUsed)) g.FillRectangle(b, r.X, r.Y, w0, r.Height);
+            using (var b = new SolidBrush(Theme.Orange)) g.FillRectangle(b, r.X + w0, r.Y, w1, r.Height);
+            if (w2 > 0) Theme.Hatch(g, new RectangleF(r.X + w0 + w1, r.Y, w2, r.Height), Theme.Orange, Theme.DisplayTrack);
+            using (var pen = new Pen(Theme.Screen, 2)) { if (w1 > 0) g.DrawLine(pen, r.X + w0, r.Y, r.X + w0, r.Bottom); if (w2 > 0) g.DrawLine(pen, r.X + w0 + w1, r.Y, r.X + w0 + w1, r.Bottom); }
+        }
+
+        float LegendWidth(Graphics g) { return 2 * 19 + g.MeasureString("Ticked", fLegend).Width + 24 + g.MeasureString("Not ticked", fLegend).Width - 3; }
+        float Legend(Graphics g, float x, float y, bool hatch, string text)
         {
             var box = new RectangleF(x, y + 1.8f, 13, 13);   // centred on the words' x-height
-            if (hatch) Theme.Hatch(g, box, c, Theme.Screen);
-            else using (var b = new SolidBrush(c)) g.FillRectangle(b, box);
-            // the outline sits inside the box, so the "Free" swatch is the same size as the others
-            if (c == Theme.DisplayTrack) using (var p = new Pen(Theme.DisplayMuted)) g.DrawRectangle(p, box.X + 0.5f, box.Y + 0.5f, box.Width - 1, box.Height - 1);
-            using (var b = new SolidBrush(ink)) g.DrawString(text, fLegend, b, x + 19, y);
+            if (hatch) Theme.Hatch(g, box, Theme.Orange, Theme.Screen);
+            else using (var b = new SolidBrush(Theme.Orange)) g.FillRectangle(b, box);
+            using (var b = new SolidBrush(Theme.DisplayInk)) g.DrawString(text, fLegend, b, x + 19, y);
             return x + 19 + g.MeasureString(text, fLegend).Width + 24;
         }
     }
@@ -310,13 +354,15 @@ namespace SpaceHunter
         int hover = -1;   // 0..2 theme, 3 guide
         const float C = 26, Gap = 10, H = 26;
         public static int DesignWidth { get { return (int)(C * 4 + Gap + 220); } }
+        public static int ShortWidth { get { return (int)(C * 4 + Gap + 1); } }   // without room for the label: it shows as a tooltip
+        readonly ToolTip tip = new ToolTip { InitialDelay = 300 };
         float X0 { get { return LW - C * 3; } }               // the theme group
         RectangleF GuideR { get { return new RectangleF(X0 - Gap - C, 1, C, H - 2); } }
         RectangleF Cell(int i) { return new RectangleF(X0 + i * C, 1, C, H - 2); }
         public RectangleF Bounds_ { get { var g = GuideR; return new RectangleF(g.X, 0, LW - g.X, H); } }   // for the guide's last step
         int Hit(float x, float y) { for (int i = 0; i < 3; i++) if (Cell(i).Contains(x, y)) return i; return GuideR.Contains(x, y) ? 3 : -1; }
         public ThemeSwitch() { Cursor = Cursors.Hand; }
-        protected override void OnMouseMove(MouseEventArgs e) { int h = Hit(X(e), Y(e)); Cursor = h >= 0 ? Cursors.Hand : Cursors.Default; if (h != hover) { hover = h; Invalidate(); } }
+        protected override void OnMouseMove(MouseEventArgs e) { int h = Hit(X(e), Y(e)); Cursor = h >= 0 ? Cursors.Hand : Cursors.Default; if (h != hover) { hover = h; tip.SetToolTip(this, LW > ShortWidth + 2 || h < 0 ? null : h == 3 ? "How it works" : Names[h]); Invalidate(); } }
         protected override void OnMouseLeave(EventArgs e) { hover = -1; Invalidate(); }
         protected override void OnMouseClick(MouseEventArgs e)
         {
@@ -398,7 +444,31 @@ namespace SpaceHunter
         const float RowH = 54, SmallH = 38;
         float toolsH = 110;   // the section header row: set from the measured explain text
         public float HeaderH { get { return toolsH; } }
-        public Category Selected, OpenItem;   // OpenItem: the row whose panel is showing
+        public Category Selected;
+        // The row whose files are showing. It opens where it is: what it is and what you'd lose, right under its name.
+        Category openItem; string openPlain = "", openKeep = ""; float openH = 78; RectangleF moreBox; public bool MoreOpen;
+        public event EventHandler MoreRequested;
+        public Category OpenItem
+        {
+            get { return openItem; }
+            set
+            {
+                if (openItem == value) return;
+                var was = value == null ? null : rows.FirstOrDefault(r => r.C == value); float at = was == null ? 0 : was.Y - scroll;
+                openItem = value; MoreOpen = false; moreBox = RectangleF.Empty;
+                if (value != null) { openPlain = value.PlainLine(); openKeep = value.KeepLine(); }
+                Relayout(); ShowOpen(was == null ? (float?)null : at);
+            }
+        }
+        // the row you clicked stays under your pointer, and all of it is in view
+        void ShowOpen(float? at)
+        {
+            var r = openItem == null ? null : rows.FirstOrDefault(q => q.C == openItem); if (r == null) return;
+            if (at != null) ScrollTo(r.Y - at.Value);
+            float foot = r.Y + r.H + (rows.IndexOf(r) < rows.Count - 1 ? 30 : 0);   // and a piece of the next row, so there is always one to click
+            if (foot > scroll + LH) ScrollTo(foot - LH);
+            if (r.Y < scroll) ScrollTo(r.Y);
+        }
         public event EventHandler SelectionChanged, CheckedChanged, PanelRequested;
         Font fName = Theme.CSemi(10.5f), fNameSel = Theme.CBold(10.5f), fLine = Theme.CSans(9f), fSize = Theme.CSemi(11f),
              fFiles = Theme.CSans(8.5f), fTool = Theme.CSemi(9f), fTitle = Theme.CBold(10f), fNote = Theme.CMonoSemi(7.5f), fNoticeB = Theme.CSemi(9.75f);
@@ -416,11 +486,11 @@ namespace SpaceHunter
             var items = cats.Where(x => x.Level == Tier).ToList();
             var full = items.Where(x => !IsEmpty(x)).OrderByDescending(x => x.Bytes).ToList();
             var empty = items.Where(IsEmpty).ToList();
-            foreach (var it in full) { rows.Add(new Row { Y = y, H = RowH, C = it }); y += RowH; }
+            foreach (var it in full) { float rh = it == openItem ? openH : RowH; rows.Add(new Row { Y = y, H = rh, C = it }); y += rh; }
             if (empty.Count > 0)
             {
                 rows.Add(new Row { Y = y, H = 34, Note = "Nothing to clean right now (" + empty.Count + ")" }); y += 34;
-                foreach (var it in empty) { rows.Add(new Row { Y = y, H = SmallH, C = it }); y += SmallH; }
+                foreach (var it in empty) { float rh = it == openItem ? openH : SmallH; rows.Add(new Row { Y = y, H = rh, C = it }); y += rh; }
             }
             totalH = y + 12;
             if (Selected == null || Selected.Level != Tier || !cats.Contains(Selected)) Selected = full.Concat(empty).FirstOrDefault();
@@ -467,6 +537,7 @@ namespace SpaceHunter
             return files + "  ·  " + size;
         }
 
+        public void TestToggle(Category c) { Toggle(c); }   // test hook
         void Toggle(Category c)
         {
             if (IsEmpty(c) || c.Refused != null) return;
@@ -498,6 +569,7 @@ namespace SpaceHunter
             if (!th.IsEmpty && x >= LW - 12) { dragThumb = true; dragOffset = y - th.Y; return; }
             if (tickAll.Contains(x, y)) { SetAll(true); return; }
             if (tickNone.Contains(x, y)) { SetAll(false); return; }
+            if (moreBox.Contains(x, y)) { if (MoreRequested != null) MoreRequested(this, EventArgs.Empty); return; }
             var r = At(y);
             if (r == null) return;
             if (x < 56) { Toggle(r.C); return; }
@@ -520,7 +592,7 @@ namespace SpaceHunter
             var g = Begin(e); g.Clear(Theme.Chassis);
             // the rows span the same edges as the section rail above (18 in from each side)
             float x0 = 18, w = LW - 18;
-            float wantTools = toolsH;
+            float wantTools = toolsH, wantOpen = openH; moreBox = RectangleF.Empty;
             var nowrap = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
             for (int ri = 0; ri < rows.Count; ri++)
             {
@@ -559,19 +631,20 @@ namespace SpaceHunter
                 if (r.Note != null) { using (var b = new SolidBrush(Theme.Soft)) g.DrawString(r.Note, fLine, b, 22, top + 12); continue; }
 
                 var c = r.C;
-                bool empty = IsEmpty(c), small = r.H == SmallH;
+                bool empty = IsEmpty(c), small = r.H == SmallH, opened = c == openItem; float midH = opened ? RowH : r.H;
                 // the fill spans exactly the separator's span
                 if (c == Selected || c == OpenItem || hover == ri) using (var br = new SolidBrush(c == Selected || c == OpenItem ? Theme.Selected : Theme.Hover)) g.FillRectangle(br, x0, top, w - x0, r.H - 1);
                 if (c == OpenItem) using (var br = new SolidBrush(Theme.Ink)) g.FillRectangle(br, x0, top, 3, r.H - 1);   // its panel is the one showing
                 using (var p = new Pen(Theme.Line)) g.DrawLine(p, x0, top + r.H - 1, w, top + r.H - 1);
 
                 // checkbox: filled orange with a dark tick, an ink outline, or grey when there's nothing to clear
-                var box = new RectangleF(24, top + (r.H - 17) / 2f, 17, 17);
+                var box = new RectangleF(24, top + (midH - 17) / 2f, 17, 17);
                 if (empty || c.Refused != null) using (var path = Theme.Round(box, 2)) using (var pen = new Pen(Theme.Line, 1.6f)) g.DrawPath(pen, path);
                 else if (c.Checked || c.Partial)   // ticked, by the item or by the files you picked in it
                 {
                     using (var path = Theme.Round(box, 2)) using (var br = new SolidBrush(Theme.Orange)) g.FillPath(br, path);
-                    using (var pen = new Pen(Theme.OnOrange, 2.2f) { StartCap = LineCap.Square, EndCap = LineCap.Square })
+                    if (c.Partial) using (var br = new SolidBrush(Theme.OnOrange)) g.FillRectangle(br, box.X + 4, box.Y + 7.4f, 9, 2.2f);   // only some of it, as on the tabs
+                    else using (var pen = new Pen(Theme.OnOrange, 2.2f) { StartCap = LineCap.Square, EndCap = LineCap.Square })
                         g.DrawLines(pen, new[] { new PointF(box.X + 4, box.Y + 8.5f), new PointF(box.X + 7.5f, box.Y + 12), new PointF(box.X + 13, box.Y + 5) });
                 }
                 else using (var path = Theme.Round(box, 2)) using (var pen = new Pen(Theme.Ink, 1.6f)) g.DrawPath(pen, path);
@@ -579,14 +652,14 @@ namespace SpaceHunter
                 // chevron at the end: the whole row opens its panel
                 using (var pen = new Pen(c == OpenItem || hover == ri ? Theme.Ink : Theme.Soft, c == OpenItem ? 2.4f : 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
                 {
-                    float cx = w - 12, cy = top + r.H / 2f;
+                    float cx = w - 12, cy = top + midH / 2f;
                     g.DrawLines(pen, new[] { new PointF(cx - 4, cy - 6), new PointF(cx + 2, cy), new PointF(cx - 4, cy + 6) });
                 }
 
                 float x = 56, right = w - 34;
                 string size = c.Blocked ? "measured as it's cleaned" : !c.Scanned ? "..." : c.Kind == Kind.RunHistory ? c.Files + (c.Files == 1 ? " entry" : " entries") :
                               c.Partial ? (c.PickBytes < 0 ? "..." : Engine.Fmt(c.PickBytes)) : Engine.Fmt(c.Bytes);
-                string files = !small && !c.Blocked && c.Scanned && c.Kind != Kind.RunHistory ? (c.Partial ? "picked" : c.Files.ToString("N0") + (c.Files == 1 ? " file" : " files")) : "";
+                string files = !small && !c.Blocked && c.Scanned && c.Kind != Kind.RunHistory ? (c.Partial ? "ticked" : c.Files.ToString("N0") + (c.Files == 1 ? " file" : " files")) : "";
                 var sizeFont = c.Blocked ? fLine : fSize;
                 var sz = g.MeasureString(size, sizeFont); var fz = g.MeasureString(files, fFiles);
                 // the size sits on the name's baseline, the file count on the subline's
@@ -601,16 +674,30 @@ namespace SpaceHunter
                     continue;
                 }
                 using (var br = new SolidBrush(Theme.Ink)) g.DrawString(c.Name, nameFont, br, new RectangleF(x, top + 8, tw, 22), nowrap);
+                float chipY = top + 30;
+                if (opened)
+                {
+                    string ml = MoreOpen ? "Hide notes" : "More about this"; var mm = g.MeasureString(ml, fTool);
+                    float lw = Math.Max(120, right - Math.Max(mm.Width, Math.Max(sz.Width, fz.Width)) - 24 - x), ly = top + 31;
+                    if (openPlain.Length > 0) { float h1 = g.MeasureString(openPlain, fLine, (int)lw).Height; using (var br = new SolidBrush(Theme.Muted)) g.DrawString(openPlain, fLine, br, new RectangleF(x, ly, lw, h1 + 2)); ly += h1 + 2; }
+                    if (openKeep.Length > 0) { float h2 = g.MeasureString(openKeep, fNoticeB, (int)lw).Height; using (var br = new SolidBrush(Theme.Ink)) g.DrawString(openKeep, fNoticeB, br, new RectangleF(x, ly, lw, h2 + 2)); ly += h2 + 2; }
+                    float my = Math.Max(top + 51, ly - 19); moreBox = new RectangleF(right - mm.Width, my - 2, mm.Width, 22);
+                    using (var br = new SolidBrush(Theme.Ink)) g.DrawString(ml, fTool, br, right - mm.Width, my);
+                    using (var pen = new Pen(Theme.Ink)) g.DrawLine(pen, right - mm.Width + 2, my + 17, right - 2, my + 17);
+                    chipY = ly + 3; float need = (float)Math.Ceiling(Math.Max(my + 21, c.Partial ? chipY + 20 : ly) - top + 7);
+                    if (Math.Abs(need - openH) > 0.5f) wantOpen = need;
+                    if (!c.Partial) continue;
+                }
                 if (c.Partial)   // a small display chip: "1 of 10 files · 12 MB of 340 MB"
                 {
-                    string chip = PickChip(c);
+                    string chip = PickChip(c), says = opened ? "" : c.ByChat ? Chats.PickShort(c) : c.Short;
                     var cs = g.MeasureString(chip, fChip);
                     float cw = Math.Min(cs.Width + 12, tw);
                     // the item's own description first, then the chip; the description gives way when space is short
-                    float dw = Math.Min(g.MeasureString(c.Short, fLine, PointF.Empty, StringFormat.GenericTypographic).Width + 14, tw - cw - 8);
-                    if (dw > 30) using (var br = new SolidBrush(Theme.Soft)) g.DrawString(c.Short, fLine, br, new RectangleF(x, top + 30, dw, 18), nowrap);
-                    else dw = -8;
-                    var cr = new RectangleF(x + dw + 4, top + 29, cw, 19);
+                    float dw = Math.Min(g.MeasureString(says, fLine, PointF.Empty, StringFormat.GenericTypographic).Width + 14, tw - cw - 8);
+                    if (dw > 30) using (var br = new SolidBrush(Theme.Soft)) g.DrawString(says, fLine, br, new RectangleF(x, top + 30, dw, 18), nowrap);
+                    else dw = opened ? -4 : -8;
+                    var cr = new RectangleF(x + dw + 4, chipY - 1, cw, 19);
                     using (var p = Theme.Round(cr, 3)) using (var br = new SolidBrush(Theme.Screen)) g.FillPath(br, p);
                     using (var br = new SolidBrush(Theme.DisplayInk)) g.DrawString(chip, fChip, br, new RectangleF(cr.X + 6, cr.Y + 2.5f, cr.Width - 8, 16), nowrap);
                     continue;
@@ -622,6 +709,7 @@ namespace SpaceHunter
             var th = Thumb();
             if (!th.IsEmpty) using (var p = Theme.Round(th, 2)) using (var br = new SolidBrush(Color.FromArgb(120, Theme.Ink))) g.FillPath(br, p);
             if (Math.Abs(wantTools - toolsH) > 0.5f) { toolsH = wantTools; Relayout(); }   // the header's real height: lay out again
+            if (Math.Abs(wantOpen - openH) > 0.5f) { openH = wantOpen; Relayout(); ShowOpen(null); }
         }
     }
 
@@ -636,7 +724,7 @@ namespace SpaceHunter
         Label tag, title, stats, what, deletes, safe, after, ageHint, ageValue, foldersHead, whatHead;
         Key olderKey, allKey, minus, plus, uMin, uHrs, uDays, closeKey, removeKey;
         FlowLayoutPanel modeRow, ageRow, folders, removeRow;
-        Label insideHead, insideHint; InsideList inside;
+        Label insideHead, insideHint, plainLine, keepLine; FlowLayoutPanel statRow; InsideList inside; PileList piles; FlowLayoutPanel linkRow; LinkLabel ageLink; bool ageOpen;
         TableLayoutPanel summary; Label sumWhat, sumGoes, sumAfter; LinkLabel moreLink; bool more;
         readonly List<Control> details = new List<Control>();   // the full notes, shown by "More about this item"
         int value = 14, unit = 2;   // unit: 0 minutes, 1 hours, 2 days
@@ -646,7 +734,7 @@ namespace SpaceHunter
         {
             BackColor = Theme.Pane; DoubleBuffered = true;
             // a fixed band for the section name and Close; one pixel at the left keeps the Line-coloured rule visible
-            Padding = new Padding(1, Theme.D(60), 0, 0);
+            Padding = new Padding(1, Theme.D(52), 0, 0);
             clip.Dock = DockStyle.Fill; clip.BackColor = Theme.Pane; Controls.Add(clip);
             flow.FlowDirection = FlowDirection.TopDown; flow.WrapContents = false;
             flow.AutoScroll = false; flow.AutoSize = true; flow.AutoSizeMode = AutoSizeMode.GrowAndShrink;
@@ -660,18 +748,18 @@ namespace SpaceHunter
             Application.AddMessageFilter(this);
             Disposed += (s, e) => Application.RemoveMessageFilter(this);
 
-            closeKey = new Key("close") { Height = Theme.D(30) };
+            closeKey = new Key("\u00d7") { Height = Theme.D(28), AccessibleName = "Close" }; closeKey.Font = Theme.Semi(13f); closeKey.FitWidth(); new ToolTip().SetToolTip(closeKey, "Close (Esc)");
             closeKey.Click += (s, e) => { if (CloseRequested != null) CloseRequested(this, EventArgs.Empty); };
             Controls.Add(closeKey); closeKey.BringToFront();
-            Resize += (s, e) => PlaceHead();
+            Resize += (s, e) => { PlaceHead(); };
 
             tag = L(Theme.Semi(9.5f), Theme.Muted, 2);
             flow.Controls.Remove(tag); Controls.Add(tag); tag.Location = new Point(Theme.D(28 + 1.6f), Theme.D(26));   // letters on the title's left edge
             tag.SizeChanged += (s, e) => PlaceHead();
             // the name wraps to a second line rather than cutting off (FitWidths caps it at two lines)
-            title = L(Theme.Bold(14f), Theme.Ink, 6); title.AutoEllipsis = true;
-            stats = L(Theme.Sans(10.5f), Theme.Ink, 14);
-            stats.Margin = new Padding(Theme.D(0.8f), 0, 0, Theme.D(14));   // smaller type sits a hair further in: line its letters up with the title's
+            title = L(Theme.Bold(14f), Theme.Ink, 3); title.AutoEllipsis = true;
+            stats = L(Theme.Sans(10f), Theme.Muted, 4);
+            stats.Margin = new Padding(Theme.D(0.8f), 0, 0, Theme.D(4));   // smaller type sits a hair further in: line its letters up with the title's
 
             whatHead = Head("What to clean");
             modeRow = Row(6);
@@ -710,9 +798,31 @@ namespace SpaceHunter
             summary.Controls.Add(sk("What goes"), 0, 1); summary.Controls.Add(sumGoes, 1, 1);
             summary.Controls.Add(sk("After"), 0, 2); summary.Controls.Add(sumAfter, 1, 2);
             flow.Controls.Add(summary);
-            moreLink = new LinkLabel { Text = "More about this item", AutoSize = true, Font = Theme.Semi(9.5f), LinkColor = Theme.Ink, ActiveLinkColor = Theme.OrangeDeep, VisitedLinkColor = Theme.Ink, BackColor = Theme.Pane, Margin = new Padding(Theme.D(1.6f), 0, 0, Theme.D(14)), LinkBehavior = LinkBehavior.AlwaysUnderline, UseMnemonic = false };
+            moreLink = new LinkLabel { Text = "About this item", AutoSize = true, Font = Theme.Semi(9.5f), LinkColor = Theme.Ink, ActiveLinkColor = Theme.OrangeDeep, VisitedLinkColor = Theme.Ink, BackColor = Theme.Pane, Margin = new Padding(Theme.D(1.6f), 0, 0, Theme.D(14)), LinkBehavior = LinkBehavior.AlwaysUnderline, UseMnemonic = false };
             moreLink.LinkClicked += (s, e) => { more = !more; ShowMore(); };
-            flow.Controls.Add(moreLink);
+            // two links under the name: the full notes, and the age rule
+            linkRow = Row(6); linkRow.Margin = new Padding(Theme.D(1.6f), Theme.D(2), 0, Theme.D(4));
+            moreLink.Margin = Theme.Pad(0, 0, 18, 0); linkRow.Controls.Add(moreLink);
+            ageLink = new LinkLabel { Text = "Change the age", AutoSize = true, Font = Theme.Semi(9.5f), LinkColor = Theme.Ink, ActiveLinkColor = Theme.OrangeDeep, VisitedLinkColor = Theme.Ink, BackColor = Theme.Pane, Margin = new Padding(0), LinkBehavior = LinkBehavior.AlwaysUnderline, UseMnemonic = false };
+            ageLink.LinkClicked += (s, e) => { ageOpen = !ageOpen; ShowMode(); };
+            linkRow.Controls.Add(ageLink);
+            ageLink.LinkBehavior = LinkBehavior.NeverUnderline; ageLink.Padding = Theme.Pad(0, 0, 0, 4);   // underlined like the other links, clear of the letters
+            ageLink.Paint += (s, e) => { using (var pen = new Pen(Theme.Ink)) e.Graphics.DrawLine(pen, Theme.D(3), ageLink.Height - Theme.D(3), ageLink.Width - Theme.D(3), ageLink.Height - Theme.D(3)); };
+            linkRow.Visible = false;
+            // the size, with the age rule's link right beside it; the full notes' link sits in the band, by the section's name
+            statRow = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 0, 0, Theme.D(4)), BackColor = Theme.Pane };
+            flow.Controls.Add(statRow); stats.Margin = new Padding(Theme.D(0.8f), 0, 0, 0); statRow.Controls.Add(stats);
+            ageLink.Margin = Theme.Pad(8, 0, 0, 0); statRow.Controls.Add(ageLink);
+            statRow.Controls.Remove(ageLink); Controls.Add(ageLink); ageLink.BringToFront(); ageLink.SizeChanged += (s, e) => PlaceHead();
+            plainLine = L(Theme.Sans(10f), Theme.Ink, 0); plainLine.Margin = new Padding(Theme.D(0.8f), 0, 0, Theme.D(1));
+            keepLine = L(Theme.Semi(10f), Theme.Ink, 2); keepLine.Margin = new Padding(Theme.D(0.8f), 0, 0, Theme.D(2));
+            piles = new PileList { Margin = Theme.Pad(0, 0, 0, 14), Visible = false };
+            piles.Changed += (s, e) => { if (KeepChanged != null && cat != null) KeepChanged(cat, EventArgs.Empty); };
+            piles.TickChanged += (s, e) => { if (cat == null) return; ShowMode(); if (TickChanged != null) TickChanged(cat, EventArgs.Empty); };
+            piles.Resized += (s, e) => ScrollBy(0);
+            flow.Controls.Add(piles);
+            binList = new BinList { Margin = Theme.Pad(0, 0, 0, 14), Visible = false }; binList.Resized += (s, e) => ScrollBy(0);
+            flow.Controls.Add(binList);
             foldersHead = Head("Folders  ·  keep one to never clean it");
             folders = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Margin = Theme.Pad(0, 4, 0, 8), BackColor = Theme.Pane };
             flow.Controls.Add(folders);
@@ -722,10 +832,10 @@ namespace SpaceHunter
             insideHint.Text = "Ticked files and folders are cleaned (older than the age above). Click a folder's name to look inside it.";
             inside = new InsideList { Margin = Theme.Pad(0, 2, 0, 14) };
             inside.Changed += (s, e) => { described.Clear(); if (cat != null) Describe(cat); if (KeepChanged != null && cat != null) KeepChanged(cat, EventArgs.Empty); };
-            inside.Resized += (s, e) => ScrollBy(0);
+            inside.Resized += (s, e) => { ScrollBy(0); };
             flow.Controls.Add(inside);
             // right under the age setting, so it's the first thing you see for your own folder
-            int at = flow.Controls.GetChildIndex(stats) + 1;
+            int at = 1;
             flow.Controls.SetChildIndex(insideHead, at); flow.Controls.SetChildIndex(insideHint, at + 1); flow.Controls.SetChildIndex(inside, at + 2);
             removeRow = Row(8);
             removeKey = new Key("remove from cleanup list");
@@ -733,9 +843,9 @@ namespace SpaceHunter
             removeRow.Controls.Add(removeKey);
             inside.TickChanged += (s, e) => { if (cat == null) return; ShowMode(); if (TickChanged != null) TickChanged(cat, EventArgs.Empty); };
             // top to bottom: name and size, the short summary, what to clean, the files; the full notes and folders after
-            var order = new List<Control> { title, stats, summary, moreLink };
+            var order = new List<Control> { title, statRow, plainLine, keepLine, linkRow, summary };
             order.AddRange(details);   // the full notes open right under their link
-            order.AddRange(new Control[] { whatHead, modeRow, ageRow, ageHint, insideHead, insideHint, inside }); order.Add(foldersHead); order.Add(folders); order.Add(removeRow);
+            order.AddRange(new Control[] { whatHead, modeRow, ageRow, ageHint, insideHead, insideHint, inside, piles, binList }); order.Add(foldersHead); order.Add(folders); order.Add(removeRow);
             for (int i = 0; i < order.Count; i++) flow.Controls.SetChildIndex(order[i], i);
             foreach (var d in details) d.Visible = false;
         }
@@ -779,10 +889,11 @@ namespace SpaceHunter
         }
         Label Head(string t) { var h = L(Theme.Semi(10f), Theme.Muted, 2); h.Margin = new Padding(Theme.D(0.8f), 0, 0, Theme.D(2)); h.Text = t; return h; }
         Label Section(string heading) { var h = Head(heading); var l = L(Theme.Sans(10.25f), Theme.Ink, 14); details.Add(h); details.Add(l); return l; }
+        public void TestInto(string dir) { inside.TestGo(dir); }   // test hook
+        public void TestOpen(string part) { if (part == "end") { ScrollBy(-99999); return; } more = part == "about"; ageOpen = part == "age"; ShowMore(); ShowMode(); }   // test hook
         void ShowMore()
         {
             foreach (var d in details) d.Visible = more;
-            moreLink.Text = more ? "Less about this item" : "More about this item";
             FitWidths(); ScrollBy(0);
         }
         // the first sentence of a note, for the short summary
@@ -792,22 +903,35 @@ namespace SpaceHunter
             int i = t.IndexOf(". "); return i > 0 && i < 160 ? t.Substring(0, i + 1) : t;
         }
 
-        // the header band: Close at the flow's right padding, the section name centred on Close
+        public bool More { get { return more; } }
+        public void ToggleMore() { more = !more; ShowMore(); if (more) { flow.Top = 0; ScrollBy(0); } }
+        void Compact()
+        {
+            Padding = new Padding(1, Theme.D(44), 0, 0);
+            tag.Text = title.Text; tag.AutoEllipsis = true;
+            // its row, on the left, says what it is; here only what stops it, if anything does
+            title.Visible = plainLine.Visible = keepLine.Visible = false; statRow.Visible = cat.Refused != null;
+        }
+        // one line: whose files these are, how old they must be, Close
         void PlaceHead()
         {
-            if (closeKey == null || tag == null) return;
-            closeKey.Location = new Point(Width - closeKey.Width - Theme.D(24), Theme.D(18));
-            // the label's letters sit low in its box: lift it so its capitals centre on CLOSE's
-            tag.Location = new Point(tag.Left, closeKey.Top + closeKey.Height / 2 - tag.Height / 2 - Theme.D(2.8f));
+            if (closeKey == null || tag == null || ageLink == null) return;
+            closeKey.Location = new Point(Width - closeKey.Width - Theme.D(24), Theme.D(10));
+            int right = closeKey.Left - Theme.D(16), mid = closeKey.Top + closeKey.Height / 2;
+            ageLink.Location = new Point(right - ageLink.Width, mid - ageLink.Height / 2);
+            if (ageOn) right = ageLink.Left - Theme.D(14);
+            tag.MaximumSize = new Size(Math.Max(Theme.D(60), right - tag.Left), TextRenderer.MeasureText("Ag", tag.Font).Height);
+            tag.Location = new Point(tag.Left, mid - tag.Height / 2);
         }
+        bool ageOn;
 
         void FitWidths()
         {
             int w = Math.Max(Theme.D(200), clip.ClientSize.Width - flow.Padding.Horizontal - Theme.D(4));
             foreach (Control c in flow.Controls) if (c is Label && c != title) c.MaximumSize = new Size(w, 0);
             title.MaximumSize = new Size(w, 2 * TextRenderer.MeasureText("Ag", title.Font).Height);   // two lines at most
-            tag.MaximumSize = new Size(w - closeKey.Width - Theme.D(8), 0);
-            inside.Width = w;
+            PlaceHead();
+            inside.Width = w; piles.Width = w; binList.Width = w;
             foreach (var l in new[] { sumWhat, sumGoes, sumAfter }) l.MaximumSize = new Size(Math.Max(Theme.D(120), w - Theme.D(96)), 0);
         }
 
@@ -818,11 +942,12 @@ namespace SpaceHunter
         public void ShowCategory(Category c, bool keepPlace)
         {
             keepPlace = keepPlace && c == cat;
+            if (c != cat) { ageOpen = false; more = false; }   // each item opens with its files in view
             loading = true; cat = c;
-            tag.Text = Theme.TierName(c.Level);
-            title.Text = c.Name;
+            int br = c.IsCustom ? -1 : c.Name.IndexOf(" (");
+            title.Text = br > 0 ? c.Name.Substring(0, br) : c.Name;   // the examples in brackets are on its row, and in About this item
             stats.Text = !c.Scanned ? "Scanning..." : c.Kind == Kind.RunHistory ? c.Files + " entries" :
-                         Engine.Fmt(c.Bytes) + "   ·   " + c.Files.ToString("N0") + (c.Files == 1 ? " file" : " files");
+                         Engine.Fmt(c.Bytes) + "  ·  " + c.Files.ToString("N0") + (c.Files == 1 ? " file" : " files") + (c.AgeChoice && c.AgeMinutes > 0 ? " older than " + Engine.FmtAge(c.AgeMinutes) : "");
             if (c.Refused != null) stats.Text = "Space Hunter won't clean this: " + c.Refused + ". Use “Remove from cleanup list” below.";
             what.Text = c.What; deletes.Text = c.Deletes; safe.Text = c.SafeText; after.Text = c.After;
             sumWhat.Text = First(c.What); sumAfter.Text = First(c.After);
@@ -832,9 +957,16 @@ namespace SpaceHunter
             // every item that cleans folders shows what's in them (a single file you added has nothing inside)
             bool files = c.Kind == Kind.Contents || c.Kind == Kind.Subfolders;
             hasInside = files && c.Refused == null && !(c.IsCustom && File.Exists(c.Roots[0]));
-            insideHead.Visible = insideHint.Visible = inside.Visible = hasInside;
+            byChat = hasInside && c.ByChat;
+            insideHead.Visible = piles.Visible = false; insideHint.Visible = false; inside.Visible = hasInside && !byChat; piles.Visible = byChat;
+            bool bin = c.Kind == Kind.RecycleBin; binList.Visible = bin; if (bin) binList.Open(!keepPlace);
+            summary.Visible = !hasInside && !bin;   // nothing to list: the short notes take the room
+            keepLine.Text = c.IsCustom ? First(c.SafeText) + " Check before ticking." : c.KeepIf ?? First(c.After);
+            keepLine.Visible = c.Refused == null;
+            plainLine.Text = string.Join(" ", new[] { c.Plain, c.LastRan() }.Where(q => q != null)); plainLine.Visible = c.Refused == null && c.Plain != null && hasInside;
+            Compact();
             if (c.IsCustom) Describe(c);
-            if (hasInside) { inside.Open(c); insideHead.Text = c.IsCustom ? "Inside this folder" : "What's inside"; }
+            if (byChat) piles.Open(c, !keepPlace); else if (hasInside) inside.Open(c, !keepPlace);
             ShowMode();
             ShowMore();
             folders.Controls.Clear();
@@ -860,24 +992,23 @@ namespace SpaceHunter
             loading = false;
         }
 
-        bool hasInside;
+        bool hasInside, byChat; BinList binList;
         public int ScrollTop { get { return flow.Top; } }   // test hook
-        public void ShowFiles() { if (hasInside) { ScrollBy(-flow.Top - insideHead.Top + Theme.D(12)); } }   // test hook: scroll to the files
+        public void ShowFiles() { if (hasInside) { ScrollBy(-flow.Top - (byChat ? piles : (Control)inside).Top + Theme.D(12)); } }   // test hook: scroll to the files
         // What the item will clean right now: all of it (by its age rule), only what you picked, or nothing yet.
         void ShowMode()
         {
             var c = cat;
-            bool age = c.AgeChoice && c.Refused == null && !c.Partial;
-            whatHead.Visible = modeRow.Visible = ageRow.Visible = ageHint.Visible = age;
+            bool age = c.AgeChoice && c.Refused == null && (!c.Partial || byChat);
+            ageOn = ageLink.Visible = age && hasInside; ageLink.Text = ageOpen ? "Done" : c.AgeMinutes > 0 ? "Only older than " + Engine.FmtAge(c.AgeMinutes) + "  \u25be" : "Any age  \u25be";
+            // the item's name is never cut for the sake of one word
+            if (ageOn && ageLink.Text.StartsWith("Only ") && TextRenderer.MeasureText(title.Text, tag.Font).Width + TextRenderer.MeasureText(ageLink.Text, ageLink.Font).Width > Drawer.W - closeKey.Width - tag.Left - Theme.D(24 + 16 + 14 + 6)) ageLink.Text = "O" + ageLink.Text.Substring(6);
+            whatHead.Visible = modeRow.Visible = ageRow.Visible = ageHint.Visible = age && (ageOpen || !hasInside);
             sumGoes.Text = c.Partial ? "Only the files you tick below, whatever their age, in the next clean." :
                            !c.Checked && hasInside ? "Nothing yet: tick the item, or tick files below to clean just those." :
                            c.AgeChoice ? (c.AgeMinutes > 0 ? "Files untouched for " + Engine.FmtAge(c.AgeMinutes) + " or more." : "Everything in it, whatever its age.") :
                            First(c.Deletes);
-            if (hasInside)
-                insideHint.Text = c.Checked ? "Everything ticked is cleaned. Untick anything that should always stay. Click a folder to look inside it."
-                                : c.Partial ? "Just the ticked files and folders are cleaned, this once. Select all cleans the whole item."
-                                : "Tick files or folders to clean just those, this once, or Select all for the whole item. Click a folder to look inside it.";
-            inside.Invalidate();
+            inside.Regroup(); inside.Invalidate(); piles.Invalidate();
             FitWidths(); ScrollBy(0);
         }
 
@@ -904,8 +1035,8 @@ namespace SpaceHunter
             ageValue.ForeColor = older ? Theme.Ink : Theme.Disabled;
             foreach (var k in new[] { minus, plus, uMin, uHrs, uDays }) k.Enabled = older;
             uMin.Toggled = older && unit == 0; uHrs.Toggled = older && unit == 1; uDays.Toggled = older && unit == 2;
-            ageHint.Text = (older ? "Files untouched or added within " + Engine.FmtAge(cat.AgeMinutes) + " stay." : "Every file, whatever its age.") +
-                           " Open files are always skipped.";
+            ageHint.Text = (older ? "Files changed or added in the last " + Engine.FmtAge(cat.AgeMinutes) + " stay." : "Every file, whatever its age.") +
+                           " Files an app has locked are skipped.";
             if (sumGoes != null && !loading && hasInside) ShowMode();
             foreach (var k in new Key[] { olderKey, allKey, uMin, uHrs, uDays }) k.Invalidate();
         }
@@ -914,7 +1045,7 @@ namespace SpaceHunter
         {
             cat.AgeMinutes = minutes; if (minutes > 0) cat.LastAge = minutes;
             ShowAge(); ShowMode();
-            if (inside != null) inside.Invalidate();   // What's inside ticks and unticks by the new age at once
+            if (byChat) piles.Open(cat); else if (inside != null) { inside.Regroup(); inside.Invalidate(); }   // What's inside ticks and unticks by the new age at once
             if (!loading && AgeChanged != null) AgeChanged(cat, EventArgs.Empty);
         }
 
@@ -998,12 +1129,12 @@ namespace SpaceHunter
         readonly Queue<Category> scanQueue = new Queue<Category>();
         bool workerRunning;
         readonly System.Windows.Forms.Timer ageDebounce = new System.Windows.Forms.Timer { Interval = 600 };
-        Category pendingAge;
+        readonly HashSet<Category> pendingAge = new HashSet<Category>();   // ages just changed: Clean waits for the new sizes
         public int GuideAt = -1;   // test hook: open the guide at this step, then snapshot
         ThemeSwitch topKeys; GuideOverlay guide; bool testRun, askShown, guideSeenAtStart = GuideOverlay.Seen;   // test runs never open the guide by themselves
         public int TestAge = -1;   // test hook: the opened item's age, in minutes (not saved)
         public Control CleanKeyForTest { get { return cleanKey; } }
-        public string SnapshotPath, OpenPanelFor, FramesDir, KeepPlaceOut; public List<string> PickPaths;   // test hook: picks in the opened item
+        public int Settle; public string TestInto, TestPart, SnapshotPath, OpenPanelFor, FramesDir, KeepPlaceOut; public List<string> PickPaths;   // test hook: picks in the opened item
 
         // Composited painting: the whole window is drawn off-screen first, so the sliding panel never tears.
         protected override CreateParams CreateParams { get { var cp = base.CreateParams; cp.ExStyle |= 0x02000000; return cp; } }
@@ -1016,6 +1147,7 @@ namespace SpaceHunter
 
             disp = new DisplayPanel();
             disp.Compact = ClientSize.Height / Theme.S < 760;   // short screens (e.g. 150% on a laptop): a slimmer display
+            disp.Slim = ClientSize.Height / Theme.S < 680;
             disp.Dock = DockStyle.Top; disp.Height = Theme.D(disp.DesignHeight);
             var top = new Panel { Dock = DockStyle.Top, Height = Theme.D(disp.DesignHeight + 8 + 32 + 64), Padding = Theme.Pad(18, 8, 18, 0), BackColor = Theme.Chassis };
             var strip = new Panel { Dock = DockStyle.Top, Height = Theme.D(32), BackColor = Theme.Chassis };
@@ -1028,6 +1160,22 @@ namespace SpaceHunter
             cleanKey.Font = Theme.Semi(11.5f); cleanKey.Height = Theme.D(46); cleanKey.MinimumSize = Theme.D(240, 46); cleanKey.FitWidth();
             keys.Controls.AddRange(new Control[] { finderKey, protectKey, resetKey, cleanKey });
             keys.Resize += (s, e) => PlaceKeys(keys);
+            Action room = () =>   // on a short window the switch sits beside Storage map, if the row has space for it
+            {
+                bool up = disp.Slim && keys.Width > finderKey.Width + Theme.D(ThemeSwitch.ShortWidth) + protectKey.Width + resetKey.Width + cleanKey.Width + Theme.D(70);
+                if (up == (topKeys.Parent == keys)) return;
+                topKeys.Dock = up ? DockStyle.None : DockStyle.Right; topKeys.Parent = up ? (Control)keys : strip; topKeys.Size = Theme.D(up ? ThemeSwitch.ShortWidth : ThemeSwitch.DesignWidth, up ? 26 : 32); strip.Visible = !up;
+                top.Height = Theme.D(disp.DesignHeight + 8 + (up ? 0 : 32) + 64); PlaceKeys(keys);
+            };
+            // never from inside a layout pass: Windows would finish it with the old heights and cut the buttons off
+            Action settle = () =>
+            {
+                room(); disp.Height = Theme.D(disp.DesignHeight); top.Height = Theme.D(disp.DesignHeight + 8 + (topKeys.Parent == keys ? 0 : 32) + 64);
+                top.PerformLayout(); PlaceKeys(keys);
+            };
+            settleTop = settle;
+            keys.Resize += (s, e) => { if (IsHandleCreated && !IsDisposed) try { BeginInvoke(settle); } catch { } };
+            Load += (s, e) => settle();
             top.Controls.Add(keys); top.Controls.Add(disp); top.Controls.Add(strip);
             // System follows Windows: when Windows switches between light and dark, so does Space Hunter
             Microsoft.Win32.UserPreferenceChangedEventHandler follow = (s, e) => { if (Theme.Chosen == Theme.Mode.System) try { BeginInvoke((Action)Theme.Apply); } catch { } };
@@ -1055,8 +1203,10 @@ namespace SpaceHunter
             Load_();
             tiers.Changed += (s, e) => { list.Tier = tiers.Current; list.Relayout(); if (drawer.IsOpen && list.Selected != null) drawer.Open(list.Selected); else drawer.Close(); list.OpenItem = drawer.IsOpen ? drawer.Panel.Current : null; };
             list.SelectionChanged += (s, e) => { if (drawer.IsOpen && list.Selected != null) { drawer.Open(list.Selected); list.OpenItem = list.Selected; } };
+            disp.RiskClicked += Reveal;
+            list.MoreRequested += (s, e) => { if (!drawer.IsOpen) return; drawer.Panel.ToggleMore(); list.MoreOpen = drawer.Panel.More; list.Invalidate(); };
             list.PanelRequested += (s, e) => { var c = (Category)s; if (drawer.IsOpen && drawer.Panel.Current == c) drawer.Close(); else drawer.Open(c); list.OpenItem = drawer.IsOpen ? drawer.Panel.Current : null; list.Invalidate(); };
-            list.CheckedChanged += (s, e) => { Settings.Save(cats); Refresh_(); };
+            list.CheckedChanged += (s, e) => { Settings.Save(cats); if (drawer.IsOpen && drawer.Panel.Current != null) drawer.Panel.ShowCategory(drawer.Panel.Current, true); Refresh_(); };   // an open panel shows the same ticks
             tiers.TickAll += (lvl, on) =>
             {
                 foreach (var c in cats.Where(x => x.Level == lvl && x.Refused == null && (x.Blocked || x.Bytes > 0 || x.Files > 0))) { c.Checked = on; c.Picks.Clear(); }
@@ -1064,11 +1214,11 @@ namespace SpaceHunter
                 if (drawer.IsOpen && drawer.Panel.Current != null) drawer.Panel.ShowCategory(drawer.Panel.Current, true);
             };
             drawer.Panel.CloseRequested += (s, e) => { drawer.Close(); list.OpenItem = null; list.Invalidate(); };
-            drawer.Panel.AgeChanged += (s, e) => { pendingAge = (Category)s; Settings.Save(cats); list.Invalidate(); ageDebounce.Stop(); ageDebounce.Start(); };
+            drawer.Panel.AgeChanged += (s, e) => { pendingAge.Add((Category)s); Settings.Save(cats); Refresh_(); ageDebounce.Stop(); ageDebounce.Start(); };
             drawer.Panel.KeepChanged += (s, e) => Enqueue(new[] { (Category)s });
             drawer.Panel.TickChanged += (s, e) => { var c = (Category)s; Settings.Save(cats); c.PickBytes = -1; list.Invalidate(); Refresh_(); Enqueue(new[] { c }); };
             drawer.Panel.RemoveFromHome += (s, e) => { var c = (Category)s; foreach (var r in c.Roots) Custom.Remove(r); drawer.Close(); list.OpenItem = null; Load_(); Enqueue(cats); status.Text = "Removed from the cleanup list: " + c.Name; };
-            ageDebounce.Tick += (s, e) => { ageDebounce.Stop(); if (pendingAge != null) Enqueue(new[] { pendingAge }); };
+            ageDebounce.Tick += (s, e) => { ageDebounce.Stop(); var now = pendingAge.ToList(); pendingAge.Clear(); Enqueue(now); Refresh_(); };
             cleanKey.Click += (s, e) =>
             {
                 if (running != null) { if (running.WindowState == FormWindowState.Minimized) running.WindowState = FormWindowState.Normal; running.Activate(); return; }
@@ -1132,13 +1282,13 @@ namespace SpaceHunter
             var steps = new List<GuideStep>
             {
                 new GuideStep { Get = () => Part(disp), Title = "This is what you can free",
-                    Body = "The big number is what's ticked right now. The bar is your disk: orange is ticked, hatched is what you could still free. On the right, your free space over time." },
+                    Body = "The big number is what's ticked right now. Each bar is one of your disks: orange is ticked, hatched is what you could still free. Beside it, the space you have now and after cleaning." },
                 new GuideStep { Get = rail, Enter = closePanel, Title = "Three sections, by how careful to be",
                     Body = "Quick clean is safe and ticked for you. Big caches come back when they're needed. Deep clean may include your work. The small box ticks or unticks a whole section." },
                 new GuideStep { Get = rows, Enter = closePanel, Title = "Each row is one thing to clean",
                     Body = "Tick a row to include it; the size is what it would free. Click the row itself to see what it is." },
-                new GuideStep { Get = () => Part(drawer.Panel), Enter = openFirst, Title = "What it is, what goes, what happens after",
-                    Body = "Every item explains itself. Some let you choose \u201conly older than\u201d or \u201ceverything\u201d. Under What's inside, untick files to keep them, or tick just a few to clean only those." },
+                new GuideStep { Get = () => Part(drawer.Panel), Enter = openFirst, Title = "What's in it, right beside it",
+                    Body = "The row you open says what it is and whether you'd miss it. Here are its files: untick what should stay, or tick just a few to clean only those. Click a folder to look inside. The age at the top decides how old files must be." },
                 new GuideStep { Get = () => Part(finderKey), Enter = closePanel, Title = "See what fills your disk",
                     Body = "Storage map shows every folder by size, on any drive. Nothing there deletes anything; you can add a folder to your cleanup list." },
                 new GuideStep { Get = () => { var a = Part(protectKey); var b = Part(resetKey); return RectangleF.Union(a, b); }, Title = "Protect folders, or start over",
@@ -1182,25 +1332,75 @@ namespace SpaceHunter
             int y = Theme.D(14);
             cleanKey.Location = new Point(keys.Width - cleanKey.Width, y + (resetKey.Height - cleanKey.Height) / 2);
             finderKey.Location = new Point(0, y);
+            if (topKeys.Parent == keys) topKeys.Location = new Point(finderKey.Right + Theme.D(14), y + (resetKey.Height - topKeys.Height) / 2);
             int x = cleanKey.Left - Theme.D(12);
             foreach (var k in new[] { resetKey, protectKey }) { x -= k.Width; k.Location = new Point(x, y); x -= Theme.D(8); }
         }
 
+        Action settleTop; public int TestDisks;   // test hook: this many disks, the extra ones made up
+        List<DriveChoice> drives = new List<DriveChoice>(); int driveRead;
+        // The other disks are read off to the side: one that's asleep takes seconds to wake.
+        void ReadDrives()
+        {
+            int my = ++driveRead;
+            new Thread(() =>
+            {
+                List<DriveChoice> got; try { got = DriveChoice.All(); } catch { return; }
+                if (TestDisks > 1) for (int i = 1; i < TestDisks; i++) got.Add(new DriveChoice { Root = (char)('C' + i) + ":\\", Letter = (char)('C' + i) + ":", Name = "Example", Total = 1000204886016L / i, Free = 657129996288L / i / i });
+                try { BeginInvoke((Action)(() => { if (my != driveRead) return; drives = got; Refresh_(); })); } catch { }
+            }) { IsBackground = true }.Start();
+        }
+
+        // A line for each disk: Windows' first, then by letter. Past six, the ones that matter most and the rest together.
+        void PutDisks(bool busy)
+        {
+            int win = Disks.At(Engine.W); var all = new List<DiskLine>();
+            Func<int, long> ticked = i => cats.Sum(c => c.CleanOn(i)), un = i => cats.Where(c => !c.Included && !c.Safe && c.Kind != Kind.RecycleBin).Sum(c => c.On[i]);
+            foreach (var d in drives)
+            {
+                int at = Disks.At(d.Root); var l = new DiskLine { At = at, Letter = d.Letter, Free = d.Free, Total = d.Total, Ticked = ticked(at), Unticked = un(at) };
+                if (at == win || !d.Removable || l.Ticked + l.Unticked > 0) all.Add(l);   // a USB stick only when something on it is listed
+            }
+            if (!all.Any(l => l.At == win)) all.Add(new DiskLine { At = win, Letter = (char)('A' + win) + ":", Free = disp.Free, Total = diskTotal, Ticked = ticked(win), Unticked = un(win) });
+            for (int i = 0; i < Disks.Count; i++) if (!all.Any(l => l.At == i) && ticked(i) + un(i) > 0) all.Add(new DiskLine { At = i, Letter = i == Disks.Elsewhere ? null : (char)('A' + i) + ":", Ticked = ticked(i), Unticked = un(i) });
+            all = all.OrderBy(l => l.At == win ? -1 : l.At).ToList();
+            int most = disp.Slim ? 5 : 6;   // the panel grows a line for each disk; only past this do the rest share one
+            if (all.Count > most)
+            {
+                var keep = (busy ? all.Skip(1) : all.Skip(1).OrderByDescending(l => l.Ticked).ThenByDescending(l => l.Unticked)).Take(most - 2).ToList();
+                var rest = all.Skip(1).Where(l => !keep.Contains(l)).ToList();
+                all = all.Where(l => !rest.Contains(l)).Concat(new[] { new DiskLine { At = -1, More = rest.Count, Ticked = rest.Sum(l => l.Ticked), Unticked = rest.Sum(l => l.Unticked) } }).ToList();
+            }
+            bool other = all.Count != disp.Lines.Count; disp.Lines = all;
+            if (other && settleTop != null && IsHandleCreated) settleTop();
+        }
+        long diskTotal;
+        public List<DiskLine> DiskLines { get { return disp.Lines; } }   // for the tests
+
+        // From the top panel: its section, its row and its files
+        void Reveal(Category c)
+        {
+            tiers.Current = c.Level; list.Tier = c.Level; list.Relayout();
+            list.Selected = c; drawer.Open(c, true); list.OpenItem = c; tiers.Invalidate(); list.Invalidate();
+        }
+
         void ReadDisk()
         {
-            try { var d = new DriveInfo(Path.GetPathRoot(Engine.W)); disp.Free = d.AvailableFreeSpace; disp.Total = d.TotalSize; } catch { }
-            int cl; disp.FreedAll = History.FreedAllTime(out cl); disp.Cleans = cl;
-            disp.History = History.Read();
+            try { var d = new DriveInfo(Path.GetPathRoot(Engine.W)); disp.Free = d.AvailableFreeSpace; diskTotal = d.TotalSize; } catch { }
+            int cl; disp.FreedAll = History.FreedAllTime(out cl);
+            if (IsHandleCreated) ReadDrives();
         }
 
         void Refresh_()
         {
-            bool busy; lock (qLock) busy = workerRunning;
+            bool busy; lock (qLock) busy = workerRunning || pendingAge.Count > 0;
             disp.Selected = cats.Where(c => c.Included).Sum(c => c.CleanBytes);
             disp.OnlySafe = !cats.Any(c => c.Included && !c.Safe && (c.Bytes > 0 || c.Files > 0));
+            var risks = cats.Where(c => c.Included && !c.Safe && (c.Bytes > 0 || c.Files > 0)).OrderByDescending(c => c.CleanBytes).ToList();
+            disp.Risk = risks.FirstOrDefault(); disp.MoreRisks = Math.Max(0, risks.Count - 1);
             disp.ReviewUnticked = cats.Where(c => !c.Included && !c.Safe && c.Kind != Kind.RecycleBin).Sum(c => c.Bytes);
             disp.ScanDone = cats.Count(c => c.Scanned); disp.ScanTotal = cats.Count;
-            disp.SetScanning(busy);
+            disp.SetScanning(busy); PutDisks(busy);
             disp.Invalidate(); tiers.Invalidate(); list.Invalidate();
             cleanKey.Text = cleaning ? "show cleaning" : busy ? "scanning …" : "clean " + Engine.Fmt(disp.Selected);   // the key you're waiting for says why
             cleanKey.Busy = busy && !cleaning; if (cats.Count > 0) cleanKey.Progress = cats.Count(c => c.Scanned) / (float)cats.Count;
@@ -1259,7 +1459,7 @@ namespace SpaceHunter
                 var r = pending;
                 new Thread(() =>
                 {
-                    string why = Updater.Install(r, msg => BeginInvoke((Action)(() => updateSub.Text = msg)));
+                    string why = Updater.Install(r, msg => Ui((Action)(() => updateSub.Text = msg)));
                     BeginInvoke((Action)(() =>
                     {
                         if (why == null) { Close(); return; }   // the new version is starting
@@ -1317,6 +1517,8 @@ namespace SpaceHunter
         int _cl;
         int workers;
 
+        void Ui(Action a) { try { BeginInvoke(a); } catch { } }   // the window may be closing
+
         void StartScanWorker()
         {
             var t = new Thread(() =>
@@ -1326,23 +1528,27 @@ namespace SpaceHunter
                     Category c;
                     int gen;
                     lock (qLock) { if (scanQueue.Count == 0) { workers--; break; } c = scanQueue.Dequeue(); gen = c.ScanGen; }
-                    BeginInvoke((Action)(() => status.Text = "Scanning  " + c.Name + " ..."));
+                    Ui((Action)(() => status.Text = "Scanning  " + c.Name + " ..."));
                     var cnt = new Counter();
                     try { Engine.Process(c, false, cnt); } catch { }   // a problem in one item never closes the app
                     lock (qLock) { if (c.ScanGen != gen) continue; }   // a newer measurement of this item is on its way
-                    long pf = 0, pb = -1;
-                    if (c.Partial) { var pc = new Counter(); try { Engine.ProcessPicks(c, false, pc); } catch { } pf = pc.Files; pb = pc.Bytes; }   // what you picked
-                    c.Files = cnt.Files; c.Bytes = cnt.Bytes; c.PickFiles = pf; c.PickBytes = pb; c.Scanned = true;
-                    BeginInvoke((Action)(() => { drawer.Panel.RefreshStats(c); Refresh_(); }));
+                    long pf = 0, pb = -1; var pon = new long[Disks.Count];
+                    if (c.Partial) { var pc = new Counter(); try { Engine.ProcessPicks(c, false, pc); } catch { } pf = pc.Files; pb = pc.Bytes; pon = pc.On; }   // what you picked
+                    lock (qLock) { if (c.ScanGen != gen) continue; }   // your picks changed while they were measured
+                    c.Files = cnt.Files; c.Bytes = cnt.Bytes; c.PickFiles = pf; c.PickBytes = pb; c.On = cnt.On; c.PickOn = pon;
+                    if (TestDisks > 1 && c.Kind == Kind.RecycleBin) { int w = Disks.At(Engine.W); var o = new long[Disks.Count]; o[w + 1] = c.On[w]; c.On = o; }
+                    c.Scanned = true;
+                    Ui((Action)(() => { drawer.Panel.RefreshStats(c); Refresh_(); }));
                 }
                 lock (qLock) { if (workers > 0) return; workerRunning = false; }   // the last worker out finishes the scan
-                BeginInvoke((Action)(() =>
+                Ui((Action)(() =>
                 {
-                    ReadDisk(); History.Record(disp.Free); disp.History = History.Read();
+                    ReadDisk(); History.Record(disp.Free);
                     list.Relayout(); Refresh_();
                     status.Text = History.FreedAllTime(out _cl) == 0
                         ? "Quick clean is ticked for you: press Clean, check the list, and it's done."
-                        : "Scan done.  Click a row to see what it is.  Tick the box to include it.";
+                        : "Scan done.  Click a row to see what it is.  Nothing is deleted until you press Clean.";
+                    if (OpenPanelFor == "risk" && disp.Risk != null) Reveal(disp.Risk);   // test hook: as if the top panel's line was clicked
                     if (OpenPanelFor != null) { var oc = cats.FirstOrDefault(x => x.Id == OpenPanelFor); if (oc != null) { if (TestAge >= 0) oc.AgeMinutes = TestAge; tiers.Current = oc.Level; list.Tier = oc.Level; list.Relayout(); list.Selected = oc; drawer.Open(oc, true); list.OpenItem = oc; if (PickPaths != null || KeepPlaceOut != null || TestAge >= 0) drawer.Panel.ShowFiles();
                         if (KeepPlaceOut != null)   // test hook: a re-measure must leave the panel where it was
                         {
@@ -1359,7 +1565,13 @@ namespace SpaceHunter
                         gt.Start();
                     }
                     if (SnapshotPath == null && !testRun && Stats.Asked) Stats.MaybeSend(false);   // its own check: never in the guide's way
-                    if (SnapshotPath != null) { var sp = SnapshotPath; SnapshotPath = null; BeginInvoke((Action)(() => { Program.Snap(this, sp); Close(); })); }
+                    if (SnapshotPath != null && Settle > 0)   // test hook: give the lists time to fill
+                    {
+                        if (TestInto != null) drawer.Panel.TestInto(TestInto);
+                        var sp = SnapshotPath; SnapshotPath = null; var wt = new System.Windows.Forms.Timer { Interval = Settle };
+                        wt.Tick += (s6, e6) => { wt.Stop(); bool flip = TestPart == "tick"; if (flip) list.TestToggle(drawer.Panel.Current); else if (TestPart != null) drawer.Panel.TestOpen(TestPart); if (TestAge >= 0) drawer.Panel.ShowFiles(); Application.DoEvents(); Program.Snap(this, sp); if (flip) list.TestToggle(drawer.Panel.Current); Close(); }; wt.Start();
+                    }
+                    else if (SnapshotPath != null) { var sp = SnapshotPath; SnapshotPath = null; BeginInvoke((Action)(() => { Program.Snap(this, sp); Close(); })); }
                     else if (!testRun && !Stats.Asked && guideSeenAtStart && !askShown && guide == null && !cleaning && !updateBar.Visible) { askShown = true; ShowAsk(); }
                     else if (!GuideOverlay.Seen && !testRun && guide == null && !cleaning)
                     {
@@ -1373,11 +1585,12 @@ namespace SpaceHunter
 
         void Clean()
         {
+            if (pendingAge.Count > 0) return;
             // the Recycle Bin item always runs first, so files moved to the bin in this clean are never emptied by it
             var originals = cats.Where(c => c.Checked && (c.Blocked || c.Bytes > 0 || c.Files > 0) || c.Partial && c.PickBytes > 0).OrderBy(c => c.Kind == Kind.RecycleBin ? 0 : 1).ToList();
             if (originals.Count == 0) return;
             // frozen copies: Reset or age changes mid-clean don't touch it; a picked item counts only what you picked
-            var sel = originals.Select(c => { var s = c.Snapshot(); if (c.Partial) { s.Bytes = c.PickBytes; s.Files = c.PickFiles; s.Name = c.Name + " (your picks)"; } return s; }).ToList();
+            var sel = originals.Select(c => { var s = c.Snapshot(); if (c.Partial) { s.Bytes = c.PickBytes; s.Files = c.PickFiles; s.Name = c.ByChat ? Chats.PickName(c) : c.Name + " (your picks)"; } return s; }).ToList();
             long total = sel.Sum(c => c.Bytes);
             bool recycle;
             using (var cf = new ConfirmForm(sel))
@@ -1422,7 +1635,7 @@ namespace SpaceHunter
     // the item's own folders). It follows the item's rules: only installer files in Downloads, no "memory" folders.
     class InsideList : Canvas
     {
-        class Entry { public string Path, Name, Sub; public bool Dir, Timed; public long Size = -1; public DateTime Modified, Own, Newest = DateTime.MinValue, Oldest = DateTime.MaxValue; }   // a folder's size is -1 until measured
+        class Entry { public int Group; public string Holds; public string Path, Name, Sub, Title; public List<Entry> Kids; public Entry Foot, Up; public int Depth; public bool Dir, Timed, Looked, Here0, Denied, Opened, All; public long OldSize; public long Size = -1; public DateTime Modified, Own, Newest = DateTime.MinValue, Oldest = DateTime.MaxValue; }   // a folder's size is -1 until measured
         int token;
         readonly List<Entry> rows = new List<Entry>();
         List<string> roots = new List<string>();
@@ -1432,24 +1645,31 @@ namespace SpaceHunter
         Category cat;                // ticked: everything here is cleaned unless unticked; unticked: only what you tick here
         public event EventHandler TickChanged;   // picks, Select all or Clear
         int hover = -1, more;
-        const float Max = 60;
+        const int First = 8, TailH = 30;   // each group's small ones wait behind its own "Show the other 149"
+        readonly HashSet<int> open = new HashSet<int>();                                                           // groups shown in full
+        readonly Dictionary<int, KeyValuePair<int, long>> cut = new Dictionary<int, KeyValuePair<int, long>>();    // group: how many are hidden, and their size
+        readonly Dictionary<int, RectangleF> moreBoxes = new Dictionary<int, RectangleF>();
+        bool Tail(int i) { return sorted && cut.ContainsKey(rows[i].Group) && (i == rows.Count - 1 || rows[i + 1].Group != rows[i].Group); }
         public event EventHandler Changed, Resized;
-        Font fName = Theme.CSans(9.75f), fSize = Theme.CSans(8.75f), fSub = Theme.CSans(8.25f), fUp = Theme.CSemi(9.5f);
+        Font fName = Theme.CSans(9.75f), fSize = Theme.CSans(8.75f), fSub = Theme.CSans(8.25f), fUp = Theme.CSemi(9.5f), fHead = Theme.CSemi(8.75f);
 
-        public InsideList() { BackColor = Theme.Pane; }
+        readonly ToolTip tip = new ToolTip { InitialDelay = 600 };
+        public InsideList() { BackColor = Theme.Pane; hold.Tick += (s, e) => { if (wantSort) TrySort(); else hold.Stop(); }; Disposed += (s, e) => { tip.Dispose(); hold.Dispose(); }; }
 
-        float RowH { get { return Here == null ? 42 : 30; } }   // at the top, each row also names the folder it's in
-        const float BarH = 30;   // Select all / Clear
+        const float RowH = 42, HeadH = 27;   // each row says what it is; a heading opens each group
+        const float BarH = 32;   // what to do here, Tick all, Untick all
+        Font fDo = Theme.CBold(11f);
         RectangleF allBox, clearBox, openBox;
 
-        public void Open(Category c)
+        public void Open(Category c, bool fresh = false)   // fresh: the panel was just opened, so list and sort again
         {
             bool same = Key == c.Id;
             Key = c.Id; cat = c;
             roots = Engine.ExistingRoots(c).Select(r => r.TrimEnd('\\')).ToList();
             exts = c.Extensions; topOnly = c.TopLevelOnly;
             exclude = new HashSet<string>(c.ExcludeDirs ?? new string[0], StringComparer.OrdinalIgnoreCase);
-            Go(same && Here != null && roots.Any(r => Under(Here, r)) ? Here : null);
+            string to = same && Here != null && roots.Any(r => Under(Here, r)) ? Here : null;
+            if (!fresh && same && to == Here && rows.Count > 0) Refill(); else Go(to);
         }
 
         static bool Under(string p, string root) { return p.Equals(root, StringComparison.OrdinalIgnoreCase) || p.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase); }
@@ -1462,59 +1682,214 @@ namespace SpaceHunter
                 var items = new DirectoryInfo(dir).GetFileSystemInfos().Where(i => (i.Attributes & FileAttributes.ReparsePoint) == 0).ToList();
                 if (!topOnly)
                     foreach (var i in items.OfType<DirectoryInfo>().Where(d => !exclude.Contains(d.Name)).OrderBy(x => x.Name, StringComparer.CurrentCultureIgnoreCase))
-                        rows.Add(new Entry { Path = i.FullName, Name = i.Name, Dir = true, Size = -1, Sub = sub });
+                        rows.Add(new Entry { Path = i.FullName, Name = i.Name, Dir = true, Size = -1, Sub = sub, Here0 = sub != null });
                 foreach (var f in items.OfType<FileInfo>().Where(f => exts == null || exts.Contains(f.Extension)).OrderByDescending(x => { try { return x.Length; } catch { return 0L; } }))
                     { var t = Engine.AgeTime(f); rows.Add(new Entry { Path = f.FullName, Name = f.Name, Size = f.Length, Modified = t, Newest = t, Oldest = t, Timed = true, Sub = sub }); }
             }
             catch { }
         }
 
-        void Go(string dir)
+        // A folder opens under its own row; its files are measured first, so they arrive in order and nothing jumps.
+        void Unfold(Entry r)
         {
-            Here = dir; rows.Clear(); hover = -1; more = 0;
-            if (dir == null) foreach (var r in roots) List(r, "in " + Theme.MidPath(r, 52));
-            else List(dir, null);
-            if (rows.Count > Max) { more = rows.Count - (int)Max; rows.RemoveRange((int)Max, more); }
-            Height = Theme.D((int)(BarH + RowH * rows.Count + 30 * ((Here != null ? 1 : 0) + (more > 0 ? 1 : 0) + (rows.Count == 0 ? 1 : 0)) + 4));
-            Invalidate();
-            // each folder's size, measured in the background and filled in as it's known
-            int my = ++token; var dirs = rows.Where(r => r.Dir).ToList();
+            r.Opened = !r.Opened; if (!r.Opened) { Flat(); return; }
+            r.Kids = null; Invalidate(); int my = token;   // read afresh each time, so nothing new in it goes unseen
             new System.Threading.Thread(() =>
             {
-                foreach (var r in dirs)
+                var kids = new List<Entry>();
+                try
                 {
-                    if (my != token) return;
-                    // its size, and its newest and oldest file, so the age choice can tick it (all old), dash it (some) or leave it
-                    long sum = 0; var st = new Stack<DirectoryInfo>(); st.Push(new DirectoryInfo(r.Path));
-                    DateTime newest = DateTime.MinValue, oldest = DateTime.MaxValue;
-                    DateTime own = DateTime.MinValue; try { own = Engine.AgeTime(new DirectoryInfo(r.Path)); } catch { }   // its own date: counts for a whole subfolder, or when it has no files
-                    while (st.Count > 0 && my == token)
+                    foreach (var i in new DirectoryInfo(r.Path).GetFileSystemInfos().Where(i => (i.Attributes & FileAttributes.ReparsePoint) == 0))
                     {
-                        FileSystemInfo[] items; try { items = st.Pop().GetFileSystemInfos(); } catch { continue; }
-                        foreach (var i in items)
-                        {
-                            if ((i.Attributes & FileAttributes.ReparsePoint) != 0) continue;
-                            var d = i as DirectoryInfo; if (d != null) { st.Push(d); continue; }
-                            try { sum += ((FileInfo)i).Length; var t = Engine.AgeTime(i); if (t > newest) newest = t; if (t < oldest) oldest = t; } catch { }
-                        }
+                        var d = i as DirectoryInfo; if (d != null && exclude.Contains(d.Name)) continue;
+                        if (d == null && exts != null && !exts.Contains(i.Extension)) continue;
+                        var k = new Entry { Path = i.FullName, Name = i.Name, Dir = d != null, Size = -1, Depth = r.Depth + 1, Up = r };
+                        if (d == null) { k.Size = ((FileInfo)i).Length; k.Modified = k.Newest = k.Oldest = Engine.AgeTime(i); k.Timed = true; }
+                        else if (!MeasureDir(k, k, my)) { try { BeginInvoke((Action)(() => { r.Opened = false; if (rows.Contains(r)) Unfold(r); })); } catch { } return; }   // measured again meanwhile: start over, if it is still listed
+                        if (d == null || k.Denied || k.Oldest != DateTime.MaxValue) kids.Add(k);   // empty folders add nothing here
                     }
-                    r.Size = sum; r.Newest = newest; r.Oldest = oldest; r.Own = own; r.Timed = my == token;
-                    if (r.Timed) lock (tops) tops[r.Path] = newest > own ? newest : own;
-                    try { BeginInvoke((Action)Invalidate); } catch { return; }
                 }
+                catch { }
+                try { BeginInvoke((Action)(() => { r.Kids = kids.OrderByDescending(k => k.Size).ToList(); r.Foot = new Entry { Path = r.Path, Name = "", Depth = r.Depth + 1, Foot = r }; Flat(); })); } catch { }
+            }) { IsBackground = true }.Start();
+        }
+        List<Entry> flatTop = new List<Entry>();
+        // the rows in view: each top row, then what's inside the open ones
+        void Flat()
+        {
+            rows.Clear(); foreach (var r in flatTop) Put(r);
+            hover = -1; Fit(); Invalidate(); if (Resized != null) Resized(this, EventArgs.Empty);
+        }
+        void Put(Entry r)
+        {
+            rows.Add(r); if (!r.Opened || r.Kids == null) return;
+            foreach (var k in r.Kids.Take(Shown(r))) { k.Group = r.Group; Put(k); }
+            r.Foot.Group = r.Group; rows.Add(r.Foot);
+        }
+        static int Shown(Entry r) { return r.All ? 300 : r.Kids.Count <= First + 2 ? r.Kids.Count : First; }
+        static bool IsFoot(Entry r) { return r.Foot != null && r.Name.Length == 0; }
+        static float Ind(Entry r) { return Math.Min(r.Depth, 5) * 20; }
+
+        public void TestGo(string dir) { if (dir.StartsWith("fold:")) { var d = rows.Where(r => r.Dir).Skip(int.Parse(dir.Substring(5))).FirstOrDefault(); if (d != null) Unfold(d); return; } Go(dir); }   // test hook
+        void Go(string dir)
+        {
+            Here = dir; rows.Clear(); hover = -1; more = 0; open.Clear(); cut.Clear(); moreBoxes.Clear();
+            if (dir == null) foreach (var r in roots) List(r, roots.Count > 1 ? "in " + Theme.MidPath(r, 34) : "");
+            else List(dir, null);
+            touched = sorted = measured = wantSort = false; empties = 0;
+            var measure = rows.ToList(); every = measure; Trim();   // everything is measured, so the biggest are the ones shown
+            Fit();
+            Invalidate();
+            // each folder's size, measured in the background and filled in as it's known
+            int my = ++token;
+            new System.Threading.Thread(() =>
+            {
+                var seen = System.Diagnostics.Stopwatch.StartNew();
+                foreach (var r in measure.Where(q => q.Dir))
+                {
+                    if (!MeasureDir(r, r, my)) return;
+                    if (seen.ElapsedMilliseconds < 120) continue;   // a folder can hold thousands: repaint now and then
+                    seen.Restart(); try { BeginInvoke((Action)Invalidate); } catch { return; }
+                }
+                SortRows(measure, my);
             }) { IsBackground = true }.Start();
             if (Resized != null) Resized(this, EventArgs.Empty);
         }
+
+        // an agent's folder whose chat is gone: its name is a code that starts with the day it was made
+        static string Unnamed(string path)
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(System.IO.Path.GetFileName(path), "^scratch-(\\d{4}-\\d\\d-\\d\\d)-"); DateTime d;
+            return m.Success && DateTime.TryParse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out d) ? "Unnamed folder, " + d.ToString("d MMM yyyy", System.Globalization.CultureInfo.InvariantCulture) : null;
+        }
+
+        bool Own(Entry r) { return cat != null && !r.Dir && cat.Stays(System.IO.Path.GetDirectoryName(r.Path), System.IO.Path.GetExtension(r.Path)); }   // your own document, loose in Temp
+        // 0 old enough, 1 newer or partly newer (look before ticking), 3 your own documents, 2 kept by you
+        int GroupOf(Entry r)
+        {
+            if (Custom.IsSkipped(r.Path, Custom.Skip) || InheritedSkip(r.Path)) return 2;
+            if (Own(r)) return 3;
+            int a = AgeOf(r); return a == 0 || a == 1 && !Whole ? 1 : 0;   // a hand tick takes the new files in a folder too
+        }
+
+        // Rows are put in order once they're measured, and again when the age, a tick on the whole item or a kept row changes
+        // which group they belong to. Never under your pointer: that waits until it rests or leaves.
+        List<Entry> every = new List<Entry>(); bool wantSort; DateTime moved = DateTime.MinValue;
+        readonly System.Windows.Forms.Timer hold = new System.Windows.Forms.Timer { Interval = 250 };
+        bool OverRows { get { return IsHandleCreated && Visible && RectangleToScreen(new Rectangle(0, Theme.D(BarH), Width, Math.Max(0, Height - Theme.D(BarH)))).Contains(Cursor.Position); } }
+        void SortRows(List<Entry> all, int my)
+        {
+            try { BeginInvoke((Action)(() => { if (my != token) return; every = all; measured = true; TrySort(); })); } catch { }
+        }
+        bool measured;
+        void TrySort()
+        {
+            if (!measured) return;
+            if (OverRows && (touched || (DateTime.Now - moved).TotalMilliseconds < 700)) { wantSort = true; hold.Start(); Invalidate(); return; }
+            wantSort = false; hold.Stop(); touched = false;
+            Arrange();
+        }
+        void Arrange()
+        {
+            var full = every.Where(r => r.Denied || !(r.Dir && r.Timed && r.Oldest == DateTime.MaxValue)).ToList(); empties = every.Count - full.Count;   // empty folders are only counted
+            foreach (var r in full) r.Group = GroupOf(r);
+            var was = rows.ToList();
+            rows.Clear(); rows.AddRange(full.OrderBy(r => r.Group == 2 ? 4 : r.Group).ThenByDescending(r => r.Size)); more = 0; sorted = true; Trim();
+            if (OverRows && !was.SequenceEqual(rows)) shifted = DateTime.Now; hover = -1; Fit(); Invalidate(); if (Resized != null) Resized(this, EventArgs.Empty);
+        }
+        // the age or the item's own tick changed: put the rows under the right headings if any has moved
+        public void Regroup() { if (sorted && every.Any(r => (r.Denied || !(r.Dir && r.Timed && r.Oldest == DateTime.MaxValue)) && r.Group != GroupOf(r))) TrySort(); }   // the ones past "+ N smaller ones" count too
+        public bool Short { get { return sorted && rows.Count <= 1; } }
+        DateTime shifted = DateTime.MinValue;   // rows just moved under the pointer: a click right then was meant for another row
+
+        // A folder's size and dates, into "to". False when the list has moved on meanwhile.
+        bool MeasureDir(Entry r, Entry to, int my)
+        {
+            int age = cat != null && cat.AgeChoice ? cat.AgeMinutes : 0; var oldCut = DateTime.Now.AddMinutes(-age);
+            if (r.Here0 && cat != null && cat.Id == "scratch") { to.Title = Chats.TitleOfFolder(r.Path) ?? Unnamed(r.Path); to.Looked = true; }
+            else if (cat != null && cat.Id == "hf") { string n = System.IO.Path.GetFileName(r.Path); if (n.StartsWith("models--") || n.StartsWith("datasets--")) to.Title = n.Substring(n.IndexOf("--") + 2).Replace("--", "/") + (n[0] == 'm' ? "" : " (data)"); }
+            bool model = to.Title != null && cat.Id == "hf";
+            var kinds = new FolderSummary.Tally();
+            bool denied = false; long sum = 0, oldSum = 0; var st = new Stack<DirectoryInfo>(); st.Push(new DirectoryInfo(r.Path));
+            DateTime newest = DateTime.MinValue, oldest = DateTime.MaxValue;
+            DateTime own = DateTime.MinValue; try { own = Engine.AgeTime(new DirectoryInfo(r.Path)); } catch { }   // its own date: counts for a whole subfolder, or when it has no files
+            while (st.Count > 0)
+            {
+                if (my != token) return false;
+                FileSystemInfo[] items; var at = st.Pop(); try { items = at.GetFileSystemInfos(); } catch { denied = true; continue; }
+                bool near = at.FullName.Length <= r.Path.Length || at.FullName.Substring(r.Path.Length + 1).IndexOf('\\') < 0;
+                foreach (var i in items)
+                {
+                    if ((i.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                    var d = i as DirectoryInfo; if (d != null) { st.Push(d); continue; }
+                    try { long len = ((FileInfo)i).Length; sum += len; kinds.Add((FileInfo)i, len, near); var t = Engine.AgeTime(i); if (t > newest) newest = t; if (t < oldest) oldest = t; if (t < oldCut) oldSum += len; } catch { }
+                }
+            }
+            to.Holds = model ? (System.IO.Path.GetFileName(r.Path)[0] == 'm' ? "AI model" : "Data for AI") : kinds.Say(); to.Denied = denied && oldest == DateTime.MaxValue; if (to.Denied) to.Holds = "Couldn't look inside"; to.OldSize = oldSum; to.Size = sum; to.Newest = newest; to.Oldest = oldest; to.Own = own; to.Timed = true;
+            lock (tops) tops[r.Path] = newest > own ? newest : own;
+            return true;
+        }
+
+        // The same list measured again (after a tick or a clean): the rows stay where they are, only their figures change.
+        void Refill()
+        {
+            int my = ++token; var now = (measured ? rows : every).Where(r => !IsFoot(r)).ToList(); Invalidate();
+            new System.Threading.Thread(() =>
+            {
+                var fresh = new List<Entry>(); bool gone = false; var lost = new List<Entry>();
+                foreach (var r in now)
+                {
+                    var n = new Entry { Path = r.Path, Dir = r.Dir, Here0 = r.Here0 };
+                    if (r.Dir) { if (!Directory.Exists(r.Path)) { if (r.Up != null) { lost.Add(r); fresh.Add(null); continue; } gone = true; break; } if (!MeasureDir(r, n, my)) return; }
+                    else
+                    {
+                        var f = new FileInfo(r.Path); if (!f.Exists) { if (r.Up != null) { lost.Add(r); fresh.Add(null); continue; } gone = true; break; }
+                        n.Size = f.Length; n.Modified = n.Newest = n.Oldest = Engine.AgeTime(f); n.Timed = true;
+                    }
+                    fresh.Add(n);
+                }
+                try { BeginInvoke((Action)(() =>
+                {
+                    if (my != token) return;
+                    if (gone) { Go(Here != null && !Directory.Exists(Here) ? null : Here); return; }   // something was cleaned: list it afresh
+                    for (int i = 0; i < now.Count; i++) { var r = now[i]; var n = fresh[i]; if (n == null) continue; r.Size = n.Size; r.OldSize = n.OldSize; r.Modified = n.Modified; r.Newest = n.Newest; r.Oldest = n.Oldest; r.Own = n.Own; r.Timed = n.Timed; r.Holds = n.Holds; r.Denied = n.Denied; r.Title = n.Title; r.Looked = n.Looked; }
+                    foreach (var r in lost) { r.Up.Kids.Remove(r); cat.Picks.Remove(r.Path); }
+                    if (lost.Count > 0) Flat();
+                    if (!measured) SortRows(now, my); else Regroup();
+                    Invalidate();
+                })); } catch { }
+            }) { IsBackground = true }.Start();
+        }
+        bool touched, sorted; int empties;
+        void Trim()
+        {
+            var full = rows.ToList(); rows.Clear(); cut.Clear();
+            if (!sorted) rows.AddRange(full.Take(First));
+            else   // each group drops its smallest, but newer files are only cut short when they're staying anyway
+                foreach (var g in full.GroupBy(r => r.Group))
+                {
+                    int cap = open.Contains(g.Key) ? 300 : g.Key == 0 || g.Key == 3 ? First : g.Key == 1 && Whole ? 3 : 300;
+                    if (g.Count() <= cap + 2) { rows.AddRange(g); continue; }   // never "Show the other 2"
+                    rows.AddRange(g.Take(cap)); cut[g.Key] = new KeyValuePair<int, long>(g.Count() - cap, g.Skip(cap).Sum(r => Math.Max(0, r.Size)));
+                }
+            more = full.Count - rows.Count;
+            flatTop = rows.ToList(); rows.Clear(); foreach (var r in flatTop) Put(r);
+        }
+        bool Heads(int i) { return sorted && rows.Count > 1 && (i == 0 ? rows.Any(q => q.Group != rows[0].Group) : rows[i].Group != rows[i - 1].Group); }   // the first row of each group carries its heading
+        float TopOf(int n) { float y = Top0; for (int i = 0; i < n; i++) y += RowH + (Heads(i) ? HeadH : 0) + (Tail(i) ? TailH : 0); return y; }
+        void Fit() { Height = Theme.D((int)(TopOf(rows.Count) + 30 * ((!sorted && more > 0 ? 1 : 0) + (empties > 0 ? 1 : 0) + (rows.Count == 0 ? 1 : 0)) + 4)); }
 
         float Top0 { get { return BarH + (Here != null ? 30 : 0); } }
         readonly Dictionary<string, DateTime> tops = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);   // a folder's newest file, once measured
 
         // What the age choice does to a row in a ticked item: 2 it goes, 1 some of it goes (newer files stay), 0 it stays.
         // Follows the age as you change it. Picks in an unticked item go whatever their age.
-        int AgeState(Entry r)
+        int AgeState(Entry r) { return Whole ? AgeOf(r) : 2; }
+        int AgeOf(Entry r)
         {
+            if (Whole && Own(r)) return 0;   // stays, whatever its age
             int age = cat != null && cat.AgeChoice ? cat.AgeMinutes : 0;
-            if (!Whole || age <= 0) return 2;
+            if (age <= 0) return 2;
             var cut = DateTime.Now.AddMinutes(-age);
             if (cat.Kind == Kind.Subfolders)   // a whole subfolder goes only when nothing in it is newer
             {
@@ -1535,8 +1910,39 @@ namespace SpaceHunter
         // a folder around it is picked (so it's picked too, and can't be unpicked on its own)
         bool InheritedPick(string p) { return cat != null && cat.Picks.Any(q => p.StartsWith(q + "\\", StringComparison.OrdinalIgnoreCase)); }
         bool Locked(string p) { return InheritedSkip(p) || !Whole && (InheritedPick(p) || Custom.IsSkipped(p, Custom.Skip)); }
-        bool On(string p) { return Whole ? !(InheritedSkip(p) || Custom.IsSkipped(p, Custom.Skip)) : cat.Picks.Contains(p) || InheritedPick(p); }
-        int At(float y) { int i = (int)((y - Top0) / RowH); return y >= Top0 && i >= 0 && i < rows.Count ? i : -1; }
+        // Its folder is ticked and this one shouldn't go: the folder's tick becomes ticks on everything else that was listed in it.
+        // Files that turn up in there later are not ticked.
+        bool CanLeave(Entry r)
+        {
+            return !InheritedSkip(r.Path) && !Custom.IsSkipped(r.Path, Custom.Skip) && Leavable(r);
+        }
+        bool Leavable(Entry r)
+        {
+            if (Whole || r.Up == null) return false;
+            int n = 0; for (var e = r; e.Up != null; e = e.Up) { n += e.Up.Kids.Count; if (cat.Picks.Contains(e.Up.Path)) return n <= 2000; }
+            return false;
+        }
+        void Leave(Entry r)
+        {
+            for (var e = r; e.Up != null; e = e.Up)
+            {
+                foreach (var k in e.Up.Kids) if (k != e) cat.Picks.Add(k.Path);
+                if (cat.Picks.Remove(e.Up.Path)) return;
+            }
+        }
+        // only part of this folder: some ticked in it, or some kept in a ticked one
+        bool Partly(Entry r)
+        {
+            if (!r.Dir || cat == null) return false; string at = r.Path + "\\";
+            return On(r.Path) ? Custom.Skip.Any(q => q.StartsWith(at, StringComparison.OrdinalIgnoreCase)) : !Whole && cat.Picks.Any(q => q.StartsWith(at, StringComparison.OrdinalIgnoreCase));
+        }
+        bool On(string p) { return Whole ? !(InheritedSkip(p) || Custom.IsSkipped(p, Custom.Skip)) : (cat.Picks.Contains(p) || InheritedPick(p)) && !(InheritedSkip(p) || Custom.IsSkipped(p, Custom.Skip)); }
+        int At(float y)
+        {
+            float t = Top0;
+            for (int i = 0; i < rows.Count; i++) { if (Heads(i)) t += HeadH; if (y >= t && y < t + RowH) return i; t += RowH + (Tail(i) ? TailH : 0); }
+            return -1;
+        }
         bool InheritedSkip(string p)
         {
             string parent = System.IO.Path.GetDirectoryName(p);
@@ -1545,9 +1951,12 @@ namespace SpaceHunter
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
+            moved = DateTime.Now;
             float x = X(e), y = Y(e); int h = Here != null && y >= BarH && y < BarH + 30 && !openBox.Contains(x, y) ? -2 : At(y);
-            bool link = allBox.Contains(x, y) || clearBox.Contains(x, y) || openBox.Contains(x, y);
-            if (h != hover || link) { hover = h; Cursor = link || h == -2 || (h >= 0 && (x < 30 || rows[h].Dir)) ? Cursors.Hand : Cursors.Default; Invalidate(); }
+            bool link = allBox.Contains(x, y) || clearBox.Contains(x, y) || openBox.Contains(x, y) || moreBoxes.Values.Any(q => q.Contains(x, y));
+            if (h >= 0 && IsFoot(rows[h])) h = FootAt(rows[h], x) == 0 ? -1 : h;
+            if (h != hover) tip.SetToolTip(this, h >= 0 ? rows[h].Path : null);   // where it really is
+            if (h != hover || link) { hover = h; Cursor = link || h == -2 || (h >= 0 && (x < 30 + Ind(rows[h]) || rows[h].Dir || IsFoot(rows[h]))) ? Cursors.Hand : Cursors.Default; Invalidate(); }
         }
         protected override void OnMouseLeave(EventArgs e) { hover = -1; Invalidate(); }
         protected override void OnMouseClick(MouseEventArgs e)
@@ -1556,9 +1965,8 @@ namespace SpaceHunter
             if (cat != null && (allBox.Contains(x, y) || clearBox.Contains(x, y)))
             {
                 bool all = allBox.Contains(x, y);
-                if (all)   // the whole item, with nothing held back here
-                    foreach (var sp in Custom.Skip.Where(p => roots.Any(r => Under(p, r))).ToList()) Custom.SetSkipped(sp, false);
-                cat.Checked = all; cat.Picks.Clear();
+                // what you chose to always keep stays kept
+                cat.Checked = all; cat.Picks.Clear(); Regroup();
                 Invalidate(); if (TickChanged != null) TickChanged(this, EventArgs.Empty);
                 return;
             }
@@ -1568,15 +1976,35 @@ namespace SpaceHunter
                 Go(roots.Any(r => string.Equals(r, Here, StringComparison.OrdinalIgnoreCase)) ? null : System.IO.Path.GetDirectoryName(Here));
                 return;
             }
-            int i = At(y); if (i < 0) return;
+            foreach (var q in moreBoxes) if (q.Value.Contains(x, y)) { open.Add(q.Key); Arrange(); return; }
+            int i = At(y); if (i < 0 || (DateTime.Now - shifted).TotalMilliseconds < 500) return;
             var row = rows[i];
-            if (x < 30)
+            if (IsFoot(row))
             {
+                int what = FootAt(row, x);
+                if (what == 1) { row.Foot.All = true; Flat(); }
+                else if (what == 2) try { System.Diagnostics.Process.Start("explorer.exe", "\"" + row.Path + "\""); } catch { }
+                return;
+            }
+            if (row.Dir && x >= 30 + Ind(row)) { Unfold(row); return; }
+            touched = true;
+            if (x < 30 + Ind(row))
+            {
+                if (Custom.Skip.Contains(row.Path, StringComparer.OrdinalIgnoreCase))   // you kept it: a click stops keeping it, and never picks it in the same go
+                {
+                    if (!Whole && InheritedPick(row.Path))   // its folder is ticked: once let go, it must not go with the folder unasked
+                    {
+                        if (!Leavable(row)) return;
+                        Leave(row); if (TickChanged != null) TickChanged(this, EventArgs.Empty);
+                    }
+                    Custom.SetSkipped(row.Path, false); Regroup(); Invalidate(); if (Changed != null) Changed(this, EventArgs.Empty); return;
+                }
+                if (CanLeave(row)) { Leave(row); Invalidate(); if (TickChanged != null) TickChanged(this, EventArgs.Empty); return; }
                 if (Locked(row.Path)) return;   // the folder around it decides
                 if (AgeState(row) == 0 && On(row.Path)) return;   // the age decides: change the age above to include it
                 if (Whole)   // unticking in a ticked item: always keep it
                 {
-                    Custom.SetSkipped(row.Path, !Custom.IsSkipped(row.Path, Custom.Skip));
+                    Custom.SetSkipped(row.Path, true);
                     Invalidate(); if (Changed != null) Changed(this, EventArgs.Empty);
                     return;
                 }
@@ -1589,7 +2017,23 @@ namespace SpaceHunter
                 Invalidate(); if (TickChanged != null) TickChanged(this, EventArgs.Empty);
                 return;
             }
-            if (row.Dir) Go(row.Path);
+        }
+        // a group's small ones, waiting under it
+        void DrawTail(Graphics g, Entry r, ref float y, float rh)
+        {
+            var c = cut[r.Group]; float ty = y + rh; y += TailH;
+            string size2 = c.Value < 1024 ? "under 1 KB" : Engine.Fmt(c.Value), rest = "  \u00b7  " + size2 + (!Whole ? " together" : r.Group == 0 ? ", also cleaned" : ", also staying");
+            if (open.Contains(r.Group)) { using (var b = new SolidBrush(Theme.Soft)) g.DrawString("+ " + c.Key.ToString("N0") + " smaller" + rest, fSize, b, 30, ty + 7); return; }
+            string t = "Show the other " + c.Key.ToString("N0"); var ms = g.MeasureString(t, fUp); moreBoxes[r.Group] = new RectangleF(30, ty, ms.Width, TailH);
+            using (var b = new SolidBrush(Theme.Ink)) g.DrawString(t, fUp, b, 30, ty + 6);
+            using (var pen = new Pen(Theme.Ink)) g.DrawLine(pen, 32, ty + 24, 28 + ms.Width, ty + 24);
+            using (var b = new SolidBrush(Theme.Soft)) g.DrawString(rest, fSize, b, 28 + ms.Width, ty + 7);
+        }
+        // the line under an open folder: 1 show the rest, 2 open in Explorer
+        int FootAt(Entry f, float x)
+        {
+            if (x > LW - 120) return 2;
+            return f.Foot.Kids.Count > Shown(f.Foot) && !f.Foot.All && x >= 30 + Ind(f) && x < 190 + Ind(f) ? 1 : 0;
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -1599,13 +2043,19 @@ namespace SpaceHunter
             var nowrap = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
             // the bar: what is picked, and Select all / Clear at the right
             {
-                int ageNow = cat != null && cat.AgeChoice ? cat.AgeMinutes : 0;
-                string state = cat == null ? "" : Whole ? (ageNow > 0 ? "Only files older than " + Engine.FmtAge(ageNow) : "All of it, except anything unticked") : cat.Partial ? cat.Picks.Count + " picked" + (cat.PickBytes >= 0 ? "  \u00b7  " + cat.PickFiles.ToString("N0") + (cat.PickFiles == 1 ? " file" : " files") + "  \u00b7  " + Engine.Fmt(cat.PickBytes) : "") : "Nothing picked yet";
-                using (var b = new SolidBrush(cat != null && cat.Partial ? Theme.OrangeDeep : Theme.Muted)) g.DrawString(state, fUp, b, new RectangleF(0, 6, w - 150, 20), nowrap);
-                var cs = g.MeasureString("Clear", fUp); var al = g.MeasureString("Select all", fUp);
-                clearBox = new RectangleF(w - cs.Width - 2, 4, cs.Width + 2, 22); allBox = new RectangleF(clearBox.X - al.Width - 16, 4, al.Width + 2, 22);
-                using (var b = new SolidBrush(Theme.Ink)) { g.DrawString("Select all", fUp, b, allBox.X + 1, 6); g.DrawString("Clear", fUp, b, clearBox.X + 1, 6); }
-                using (var pen = new Pen(Theme.Ink)) { g.DrawLine(pen, allBox.X + 2, 25, allBox.Right - 2, 25); g.DrawLine(pen, clearBox.X + 2, 25, clearBox.Right - 2, 25); }
+                string state = cat == null ? "" : Whole ? "Untick what should always stay" : cat.Partial ? cat.Picks.Count + " ticked" + (cat.PickBytes >= 0 ? "  \u00b7  " + Engine.Fmt(cat.PickBytes) : "") : "Tick what to delete";
+                using (var b = new SolidBrush(Theme.Ink)) g.DrawString(state, fDo, b, new RectangleF(3, 3, w - 150, 22), nowrap);
+                var cs = g.MeasureString("Untick all", fUp); var al = g.MeasureString("Tick all", fUp);
+                bool some0 = cat != null && (cat.Checked || cat.Partial), all0 = cat != null && !cat.Checked;
+                clearBox = some0 ? new RectangleF(w - cs.Width - 2, 4, cs.Width + 2, 22) : RectangleF.Empty; float ax = some0 ? clearBox.X - 16 : w;
+                allBox = all0 ? new RectangleF(ax - al.Width - 2, 4, al.Width + 2, 22) : RectangleF.Empty;
+                using (var b = new SolidBrush(Theme.Ink)) using (var pen = new Pen(Theme.Ink))
+                {
+                    if (all0) { g.DrawString("Tick all", fUp, b, allBox.X + 1, 6); g.DrawLine(pen, allBox.X + 2, 25, allBox.Right - 2, 25); }
+                    if (some0) { g.DrawString("Untick all", fUp, b, clearBox.X + 1, 6); g.DrawLine(pen, clearBox.X + 2, 25, clearBox.Right - 2, 25); }
+                }
+                if (cat != null && cat.Partial && cat.AgeChoice && cat.AgeMinutes > 0) { float sx = 3 + g.MeasureString(state, fDo).Width + 2; if (sx + g.MeasureString("whatever their age", fSub).Width < allBox.X - 8) using (var b = new SolidBrush(Theme.Soft)) g.DrawString("whatever their age", fSub, b, sx, 7); }
+                if (cat != null && !cat.Checked && !cat.Partial && (sorted && rows.Count > 1 && !Heads(0))) using (var b = new SolidBrush(Theme.Soft)) g.DrawString("biggest first", fSub, b, 3 + g.MeasureString(state, fDo).Width + 2, 7);
                 using (var pen = new Pen(Theme.Line)) g.DrawLine(pen, 0, BarH - 1, w, BarH - 1);
                 y = BarH;
             }
@@ -1627,37 +2077,78 @@ namespace SpaceHunter
                 y += 30;
             }
             if (rows.Count == 0) using (var b = new SolidBrush(Theme.Soft)) g.DrawString(roots.Count == 0 ? "Nothing to show: its folders aren't on this PC, or Windows only lets an administrator look inside." : "Empty", fName, b, new RectangleF(30, y + 6, w - 30, 20), nowrap);
+            moreBoxes.Clear();
             for (int i = 0; i < rows.Count; i++, y += rh)
             {
                 var r = rows[i];
+                if (Heads(i))
+                {
+                    string age = cat == null ? "" : Engine.FmtAge(cat.AgeMinutes);
+                    bool ages = cat != null && cat.AgeChoice && cat.AgeMinutes > 0;
+                    string head = r.Group == 2 ? (rows.Where(q => q.Group == 2).All(q => GroupOf(q) == 2) ? "Kept by you, never cleaned" : "Some of these are no longer kept") : r.Group == 3 ? (Whole ? "Look like your own files, so these stay" : "Look like your own files. Check first") : r.Group == 1 ? (Whole ? "Newer than " + age + ", so these stay" : "New, or has files newer than " + age + ". Check first") : (ages ? "Older than " + age + ", biggest first" : "Biggest first");
+                    using (var b = new SolidBrush((r.Group == 1 || r.Group == 3) && !Whole ? Theme.OrangeDeep : Theme.Muted)) g.DrawString(head, fHead, b, new RectangleF(3, y + 7, w - 6, 18), nowrap);
+                    using (var pen = new Pen(Theme.Line)) g.DrawLine(pen, 0, y + HeadH - 1, w, y + HeadH - 1);
+                    y += HeadH;
+                }
+                float ind = Ind(r), tx = 30 + ind;
+                if (IsFoot(r))
+                {
+                    int left = r.Foot.Kids.Count - Shown(r.Foot); string t1 = left <= 0 ? (r.Foot.Kids.Count == 0 ? "Nothing in it to clean" : "") : (r.Foot.All ? "+ " + left.ToString("N0") + " smaller" : "Show the other " + left.ToString("N0"));
+                    using (var b = new SolidBrush(left > 0 && !r.Foot.All ? Theme.Ink : Theme.Soft)) g.DrawString(t1, left > 0 && !r.Foot.All ? fUp : fSize, b, tx, y + 11);
+                    var m1 = g.MeasureString(t1, fUp); var m2 = g.MeasureString("Open in Explorer", fSize);
+                    using (var pen = new Pen(Theme.Ink)) if (left > 0 && !r.Foot.All) g.DrawLine(pen, tx + 2, y + 29, tx + m1.Width - 2, y + 29);
+                    using (var b = new SolidBrush(Theme.Muted)) g.DrawString("Open in Explorer", fSize, b, w - m2.Width - 4, y + 12);
+                    using (var pen = new Pen(Theme.Soft)) g.DrawLine(pen, w - m2.Width - 2, y + 29, w - 6, y + 29);
+                    using (var pen = new Pen(Theme.Line)) g.DrawLine(pen, 0, y + rh - 1, w, y + rh - 1);
+                    if (Tail(i)) DrawTail(g, r, ref y, rh);
+                    continue;
+                }
                 int ast = AgeState(r);
-                bool on = On(r.Path), locked = Locked(r.Path) || on && ast == 0;
+                bool on = On(r.Path), locked = Locked(r.Path) && !CanLeave(r) || on && ast == 0, partly = Partly(r);
                 if (on && ast == 0) on = false;   // too new for the age: stays, shown unticked
                 if (i == hover) using (var b = new SolidBrush(Theme.Hover)) g.FillRectangle(b, 0, y, w, rh - 1);
-                var box = new RectangleF(6, y + 7, 15, 15);
-                if (on)
+                var box = new RectangleF(6 + ind, y + 12, 15, 15);
+                if (on || partly && !locked)
                 {
                     using (var p = Theme.Round(box, 2)) using (var b = new SolidBrush(locked ? Theme.Line : Theme.Orange)) g.FillPath(b, p);
-                    if (ast == 1 && !locked) using (var b = new SolidBrush(Theme.OnOrange)) g.FillRectangle(b, box.X + 3.5f, box.Y + 6.5f, 8, 2f);   // some of it
+                    if ((ast == 1 || partly) && !locked) using (var b = new SolidBrush(Theme.OnOrange)) g.FillRectangle(b, box.X + 3.5f, box.Y + 6.5f, 8, 2f);   // some of it
                     else using (var pen = new Pen(Theme.OnOrange, 2f)) g.DrawLines(pen, new[] { new PointF(box.X + 3.5f, box.Y + 7.5f), new PointF(box.X + 6.5f, box.Y + 10.5f), new PointF(box.X + 11.5f, box.Y + 4.5f) });
                 }
                 else using (var p = Theme.Round(box, 2)) using (var pen = new Pen(locked ? Theme.Line : Theme.Ink, 1.5f)) g.DrawPath(pen, p);
                 bool kept = Custom.IsSkipped(r.Path, Custom.Skip) || InheritedSkip(r.Path);   // unticked by you: the age doesn't matter
                 if (kept) ast = 2;
                 bool tooNew = ast == 0;
-                string size = r.Dir ? (tooNew ? "too new, stays" : (r.Size >= 0 ? Engine.Fmt(r.Size) + "  \u00b7  " : "") + (ast == 1 ? "newer files stay" : "folder"))
-                                    : tooNew ? "too new, stays" : r.Size < 1024 ? "under 1 KB" : Engine.Fmt(r.Size); var sm = g.MeasureString(size, fSize);
-                using (var b = new SolidBrush(Theme.Ink))
-                    g.DrawString(r.Name, fName, b, new RectangleF(30, y + 6, w - 30 - sm.Width - (r.Dir ? 26 : 10), 20), nowrap);
-                if (r.Sub != null)   // which folder it comes from
-                    using (var b = new SolidBrush(Theme.Soft)) g.DrawString(r.Sub, fSub, b, new RectangleF(30, y + 23, w - 40, 16), nowrap);
-                using (var b = new SolidBrush(Theme.Soft)) g.DrawString(size, fSize, b, w - sm.Width - (r.Dir ? 20 : 4), y + 8);
+                bool newer = !Whole && !kept && (r.Timed || !r.Dir) && AgeOf(r) == 0;
+                bool aged = cat != null && cat.AgeChoice && cat.AgeMinutes > 0 && cat.Kind == Kind.Contents;
+                bool some = r.Dir && aged && r.Timed && r.OldSize < r.Size && r.OldSize > 0 && !kept;   // part of it is new
+                long shown = some && Whole ? r.OldSize : r.Size;   // what this row would free
+                string size = r.Size < 0 ? "..." : r.Denied ? "unknown" : r.Size == 0 ? "empty" : r.Size < 1024 ? "under 1 KB" : Engine.Fmt(shown); var sm = g.MeasureString(size, fSize);
+                // its name in plain words when it has one, then what it is or holds, and when it last changed
+                string known = null, title = r.Title, about = r.Dir ? r.Holds : null;
+                if (cat != null && cat.Names.TryGetValue(r.Name, out known)) { var k = known.Split('|'); title = k[0]; about = r.Dir ? (k.Length > 1 ? k[1] : about) : r.Name + (k.Length > 1 ? "  \u00b7  " + k[1] : ""); }
+                else if (title == null && Here == null && r.Depth == 0 && cat != null && (title = cat.TitleFor(r.Name)) != null) { known = title; about = r.Name + (r.Holds != null && r.Holds.IndexOf("documents", StringComparison.OrdinalIgnoreCase) >= 0 ? "  \u00b7  has documents" : ""); }   // the real name stays, just below
+                using (var b = new SolidBrush(kept || tooNew ? Theme.Soft : Theme.Ink))
+                    g.DrawString(title ?? r.Name, fName, b, new RectangleF(tx, y + 5, w - tx - sm.Width - (r.Dir ? 26 : 10), 20), nowrap);
+                var last = r.Dir ? r.Newest : r.Modified;
+                string when = last == DateTime.MinValue ? null : "changed " + FolderSummary.Ago(last);
+                string flag = kept && r.Group != 2 ? "Kept by you" : newer && (r.Group == 0 || r.Depth > 0) ? "Newer than " + Engine.FmtAge(cat.AgeMinutes) : tooNew && (r.Group == 0 || r.Depth > 0) ? "too new, stays" : null;
+                string part = some ? (Whole ? "of " + Engine.Fmt(r.Size) + ", newer files stay" : "includes newer files") : null;
+                string sub = string.Join("  \u00b7  ", new[] { flag, about, part, when }.Where(q => !string.IsNullOrEmpty(q)));
+                if (r.Opened && r.Kids == null) sub = "looking inside\u2026";
+                if (sub.Length > 0) sub = char.ToUpperInvariant(sub[0]) + sub.Substring(1);
+                if (cat != null && known != null && (!r.Dir || about != null && about.StartsWith(r.Name))) sub = string.Join("  \u00b7  ", new[] { flag, about, part, when }.Where(q => !string.IsNullOrEmpty(q)));   // a file name keeps its own letters
+                // too long: the folder's technical name gives way, never its date
+                if (r.Name.Length > 24 && sub.Contains(r.Name) && g.MeasureString(sub, fSub).Width > w - tx - 24) sub = sub.Replace(r.Name, r.Name.Substring(0, 12) + "\u2026" + r.Name.Substring(r.Name.Length - 7));
+                using (var b = new SolidBrush(newer && r.Group != 1 ? Theme.OrangeDeep : Theme.Soft)) g.DrawString(sub, fSub, b, new RectangleF(tx, y + 22, w - tx - 24, 16), nowrap);
+                using (var b = new SolidBrush(Theme.Soft)) g.DrawString(size, fSize, b, w - sm.Width - (r.Dir ? 20 : 4), y + 6);
                 if (r.Dir)
                     using (var pen = new Pen(i == hover ? Theme.Ink : Theme.Soft, 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
-                    { float cx = w - 8, cy = y + 15; g.DrawLines(pen, new[] { new PointF(cx - 3, cy - 5), new PointF(cx + 2, cy), new PointF(cx - 3, cy + 5) }); }
-                using (var pen = new Pen(Theme.Line)) g.DrawLine(pen, 30, y + rh - 1, w, y + rh - 1);
+                    { float cx = w - 8, cy = y + 20; g.DrawLines(pen, r.Opened ? new[] { new PointF(cx - 5, cy - 2), new PointF(cx, cy + 3), new PointF(cx + 5, cy - 2) } : new[] { new PointF(cx - 3, cy - 5), new PointF(cx + 2, cy), new PointF(cx - 3, cy + 5) }); }
+                using (var pen = new Pen(Theme.Line)) g.DrawLine(pen, tx, y + rh - 1, w, y + rh - 1);
+                if (Tail(i)) DrawTail(g, r, ref y, rh);
             }
-            if (more > 0) using (var b = new SolidBrush(Theme.Soft)) g.DrawString("+ " + more + " more (open the folder in Explorer to see them all)", fSize, b, 30, y + 7);
+            if (!sorted && more > 0) { using (var b = new SolidBrush(Theme.Soft)) g.DrawString("+ " + more.ToString("N0") + " more", fSize, b, 30, y + 7); y += 30; }
+            if (empties > 0) using (var b = new SolidBrush(Theme.Soft)) g.DrawString("+ " + empties.ToString("N0") + (empties == 1 ? " empty folder" : " empty folders"), fSize, b, 30, y + 7);
         }
     }
 }
@@ -1676,6 +2167,33 @@ namespace SpaceHunter
             new KeyValuePair<string, string[]>("archives and installers", new[] { ".zip", ".rar", ".7z", ".tar", ".gz", ".iso", ".exe", ".msi", ".dmg", ".pkg", ".appimage", ".deb" }),
             new KeyValuePair<string, string[]>("code", new[] { ".cs", ".js", ".ts", ".tsx", ".jsx", ".py", ".java", ".c", ".cpp", ".h", ".go", ".rs", ".swift", ".kt", ".html", ".css", ".json", ".ipynb", ".m" }),
         };
+
+        static readonly Dictionary<string, string> ShortKind = new Dictionary<string, string> { { "photos and images", "images" }, { "music and audio", "audio" }, { "archives and installers", "installers or zips" } };
+        static Dictionary<string, string> kindOfExt;
+        // Counts a folder's files by kind while it's being measured, for one short line: "Mostly images and code".
+        public class Tally
+        {
+            readonly Dictionary<string, long> by = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase); long total; bool project;
+            public void Add(FileInfo f, long len, bool near)   // near: at most one folder down, so a downloaded package doesn't make it a project
+            {
+                if (kindOfExt == null) { var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); foreach (var k in Kinds) foreach (var e in k.Value) d[e] = k.Key; kindOfExt = d; }
+                string n = f.Name; if (near && (n == "package.json" || n == "Cargo.toml" || n == "pyproject.toml" || n.EndsWith(".sln"))) project = true;
+                string kind, x = f.Extension; if (!kindOfExt.TryGetValue(x, out kind)) kind = "";
+                if (ShortKind.ContainsKey(kind)) kind = ShortKind[kind];
+                long v; by.TryGetValue(kind, out v); by[kind] = v + len; total += len;
+            }
+            public string Say()
+            {
+                if (total == 0) return null;
+                // "mostly" only when it's more than half; what no list knows is an app's own data
+                var top = by.Where(k => k.Value * 100 / total >= 15).OrderByDescending(k => k.Value).Take(2).ToList();
+                if (top.Count == 2 && top[0].Key.Length == 0) top.Reverse();   // "images and other files", never "other files and images"
+                Func<int, string> name = i => top[i].Key.Length > 0 ? top[i].Key : "other files";
+                Func<int, long> share = i => i < top.Count ? top[i].Value * 100 / total : 0;
+                string what = share(0) >= 85 ? name(0) : share(1) >= 85 ? name(1) : share(0) + share(1) >= 85 ? name(0) + " and " + name(1) : share(0) > 50 ? "mostly " + name(0) : share(1) > 50 ? "mostly " + name(1) : top.Count > 0 && top[0].Key.Length > 0 ? name(0) + " and other files" : "mixed files";
+                return project ? "Code project, " + what : char.ToUpperInvariant(what[0]) + what.Substring(1);
+            }
+        }
 
         public static string Describe(string root)
         {
@@ -1732,11 +2250,12 @@ namespace SpaceHunter
             return sb.ToString().Trim();
         }
 
-        static string Ago(DateTime t)
+        public static string Ago(DateTime t)
         {
             var d = DateTime.Now - t;
             if (d.TotalHours < 1) return "within the last hour";
-            if (d.TotalDays < 1) return (int)d.TotalHours + " hours ago";
+            if (d.TotalDays < 1) return (int)d.TotalHours == 1 ? "an hour ago" : (int)d.TotalHours + " hours ago";
+            if (d.TotalDays < 2) return "a day ago";
             if (d.TotalDays < 60) return (int)d.TotalDays + " days ago";
             if (d.TotalDays < 730) return (int)(d.TotalDays / 30) + " months ago";
             return (int)(d.TotalDays / 365) + " years ago";

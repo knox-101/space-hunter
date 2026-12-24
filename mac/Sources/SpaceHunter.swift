@@ -10,6 +10,7 @@ import SwiftUI
 import AppKit
 import CoreText
 import Security
+import DiskArbitration
 
 // MARK: - Model
 
@@ -40,18 +41,112 @@ struct Cat: Identifiable {
     var picks: Set<String> = []
     var pickFiles: Int64 = 0
     var pickBytes: Int64 = -1                // -1: not measured yet
+    var on: [Int32: Int64] = [:]             // bytes and pickBytes, disk by disk (see Disks)
+    var pickOn: [Int32: Int64] = [:]
+    var keptThen: [String] = []              // kept when you confirmed: stays kept for that whole clean, even if you untick it meanwhile
+    var byChat = false                       // AI chats: shown by name, sorted by what you'd lose; picks follow the age too
+    var ownFilesStay = false                 // documents, photos and videos lying directly in its folders are never cleaned (temporary files)
+    var denied = false                       // macOS won't let the app look inside (the Trash)
+    var plain: String? = nil                 // what it is, in one everyday sentence
+    var keepText: String? = nil              // does it come back, and when to keep it
+    var used: String? = nil                  // "file|words": the file's date says when the app last ran
+    var titles: [TitleRule] = []             // plain titles for folders whose own names are codes
+    var names: [String: String] = [:]        // what a known file is: "title|about", by its lowercase name
     var isSafe: Bool { level == .safe }
     var partial: Bool { !checked && !picks.isEmpty }
     var included: Bool { checked || partial }
     var cleanBytes: Int64 { checked ? bytes : partial ? max(0, pickBytes) : 0 }
     // Only items that fill up over time offer "older than"; caches and the like are cleaned all at once.
     var ageChoice: Bool { (kind == .contents || kind == .subfolders) && (defaultAge > 0 || isCustom) }
+    func cleanOn(_ disk: Int32) -> Int64 {
+        if checked { return on[disk] ?? 0 }
+        return partial && pickBytes > 0 ? pickOn[disk] ?? 0 : 0
+    }
+
+    static let ownKinds: Set<String> = Set(("pdf txt doc docx docm xls xlsx xlsm xlsb ppt pptx pptm msg eml odt ods odp rtf csv md html htm epub pages numbers "
+        + "jpg jpeg png gif webp tif tiff bmp svg heic raw cr2 cr3 nef arw dng psd ai indd jfif avif mp4 mov mkv avi m4v webm wmv mpg mpeg 3gp flv mts mp3 wav flac m4a aac ogg opus wma ppsx key xps "
+        + "stl 3mf step stp blend sldprt sldasm slddrw dwg dxf f3d").components(separatedBy: " "))
+    static func isOwnKind(_ name: String) -> Bool { ownKinds.contains((name as NSString).pathExtension.lowercased()) }
+    // your own document, loose in the temporary folder
+    func stays(_ path: String) -> Bool {
+        guard ownFilesStay, Cat.isOwnKind(path) else { return false }
+        let dir: String = Paths.parent(Paths.plain(path))
+        return roots.contains { Paths.plain($0.path) == dir }
+    }
+    func titleFor(_ name: String) -> String? {
+        Cat.isOwnKind(name) ? nil : titles.first { $0.fits(name) }?.title
+    }
+
+    // the name without its examples in brackets
+    var shortName: String {
+        guard !isCustom, let r = name.range(of: " (") else { return name }
+        return String(name[..<r.lowerBound])
+    }
+    // the first sentence of a note
+    static func firstOf(_ t: String) -> String {
+        guard let r = t.range(of: ". ") else { return t }
+        let i = t.distance(from: t.startIndex, to: r.lowerBound)
+        return i > 0 && i < 160 ? String(t[..<r.lowerBound]) + "." : t
+    }
+    // its open row: what it is, then whether you'd miss it
+    var plainLine: String {
+        if isCustom { return "A folder you added." }
+        let it: String = plain ?? (refused == nil ? Cat.firstOf(what) : "")
+        return [it, lastRan() ?? ""].filter { !$0.isEmpty }.joined(separator: " ")
+    }
+    var keepLine: String {
+        if refused != nil { return "" }
+        return isCustom ? Cat.firstOf(safeText) + " Check before ticking." : keepText ?? Cat.firstOf(after)
+    }
+    private func lastRan() -> String? {
+        guard let k = used?.components(separatedBy: "|"), k.count == 2 else { return nil }
+        var at: Date? = nil
+        for r in roots {
+            let a = try? FileManager.default.attributesOfItem(atPath: r.path + "/" + k[0])
+            if let d = a?[.modificationDate] as? Date, d > (at ?? Date.distantPast) { at = d }
+        }
+        return at.map { k[1] + " " + FolderSummary.ago($0) + "." }
+    }
+}
+
+// "npm-#-*|npm leftovers": * is anything, # a number, ? one letter or digit
+struct TitleRule {
+    let title: String
+    private let rx: NSRegularExpression
+    init?(_ rule: String) {
+        let k: [String] = rule.components(separatedBy: "|")
+        guard k.count == 2 else { return nil }
+        var p = "^"
+        for ch in k[0] {
+            switch ch {
+            case "*": p += ".*"
+            case "#": p += "[0-9]+"
+            case "?": p += "[A-Za-z0-9_]"
+            default: p += NSRegularExpression.escapedPattern(for: String(ch))
+            }
+        }
+        guard let made = try? NSRegularExpression(pattern: p + "$", options: [.caseInsensitive]) else { return nil }
+        title = k[1]; rx = made
+    }
+    func fits(_ name: String) -> Bool {
+        rx.firstMatch(in: name, options: [], range: NSRange(location: 0, length: (name as NSString).length)) != nil
+    }
 }
 
 final class Counter {
     var files: Int64 = 0, bytes: Int64 = 0, skipped: Int64 = 0, trashedBytes: Int64 = 0
     var cancel = false
     var onItem: ((String, Int64, Bool, Bool) -> Void)?   // path, size, ok, toTrash
+    var denied = false
+    // while measuring: how much of bytes is on each disk
+    private(set) var on: [Int32: Int64] = [:]
+    private var lastDir = "", lastDisk = Disks.system
+    func put(_ path: String, _ size: Int64) {
+        bytes += size
+        let dir: String = Paths.parent(path)   // files in one folder share its disk
+        if dir != lastDir { lastDir = dir; lastDisk = Disks.at(path) }
+        on[lastDisk, default: 0] += size
+    }
 }
 
 // What one item freed in a clean (for the list at the end of the cleaning window)
@@ -59,7 +154,7 @@ struct FreedItem { let name: String; let bytes: Int64; let trashed: Int64 }
 
 enum Store2 {   // small text files in ~/Library/Application Support/SpaceHunter
     static var dir: URL {
-        let d = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/SpaceHunter")
+        let d = Engine.u("Library/Application Support/SpaceHunter")
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d
     }
@@ -73,12 +168,12 @@ enum Store2 {   // small text files in ~/Library/Application Support/SpaceHunter
 }
 
 enum Keep {   // protected folders: never shown, counted or cleaned
-    static var all: [String] { Store2.lines("keep.txt") }
-    static func add(_ p: String) { var a = all; if !a.contains(p) { a.append(p) }; Store2.write("keep.txt", a) }
-    static func remove(_ p: String) { Store2.write("keep.txt", all.filter { $0 != p }) }
-    static func isKept(_ path: String, _ list: [String]) -> Bool { list.contains { path == $0 || path.hasPrefix($0 + "/") } }
+    static var all: [String] { Store2.lines("keep.txt").map { Paths.plain($0) } }
+    static func add(_ path: String) { let p = Paths.plain(path); var a = all; if !a.contains(p) { a.append(p) }; Store2.write("keep.txt", a) }
+    static func remove(_ path: String) { let p = Paths.plain(path); Store2.write("keep.txt", all.filter { $0 != p }) }
+    static func isKept(_ path: String, _ list: [String]) -> Bool { let p = Paths.plain(path); return list.contains { Paths.under(p, $0) } }
     // Space Hunter itself (the app and its settings folder): always protected, and can't be taken off the list
-    static var builtIn: [String] { [Bundle.main.bundlePath, Store2.dir.path, Engine.u("Library/Logs/SpaceHunter").path] }   // incl. its log, which holds "Freed so far"
+    static var builtIn: [String] { [Bundle.main.bundlePath, Store2.dir.path, Engine.u("Library/Logs/SpaceHunter").path].map { Paths.plain($0) } }   // incl. its log, which holds "Freed so far"
 }
 
 enum Custom {   // folders added to the cleanup list from the Storage map
@@ -86,14 +181,847 @@ enum Custom {   // folders added to the cleanup list from the Storage map
     static func add(_ p: String) { var a = all; if !a.contains(p) { a.append(p) }; Store2.write("your-folders.txt", a) }
     static func remove(_ p: String) { Store2.write("your-folders.txt", all.filter { $0 != p }) }
     // inside a folder you added: the files and sub-folders you unticked, which that item never cleans
-    static var skip: [String] { Store2.lines("your-folders-skip.txt") }
-    static func isSkipped(_ path: String, _ list: [String]) -> Bool { list.contains { path == $0 || path.hasPrefix($0 + "/") } }
-    static func setSkipped(_ p: String, _ on: Bool) { var a = skip.filter { $0 != p }; if on { a.append(p) }; Store2.write("your-folders-skip.txt", a) }
+    static var skip: [String] { Store2.lines("your-folders-skip.txt").map { Paths.plain($0) } }
+    static func isSkipped(_ path: String, _ list: [String]) -> Bool { Keep.isKept(path, list) }
+    static func setSkipped(_ path: String, _ on: Bool) { let p = Paths.plain(path); var a = skip.filter { $0 != p }; if on { a.append(p) }; Store2.write("your-folders-skip.txt", a) }
+}
+
+// MARK: - Paths, disks and moved folders
+
+enum Paths {
+    // /var and /tmp are links into /private, and macOS answers with either form: always compare the short one
+    static func plain(_ p: String) -> String {
+        p.hasPrefix("/private/var/") || p.hasPrefix("/private/tmp/") ? String(p.dropFirst(8)) : p
+    }
+    static func under(_ p: String, _ root: String) -> Bool { p == root || p.hasPrefix(root + "/") }
+    static func name(_ p: String) -> String { (p as NSString).lastPathComponent }
+    static func parent(_ p: String) -> String { (p as NSString).deletingLastPathComponent }
+    // the home folder as ~, and a long path with its middle left out
+    static func mid(_ path: String, _ most: Int) -> String {
+        let home: String = Engine.home.path
+        let p: String = under(path, home) ? "~" + String(path.dropFirst(home.count)) : path
+        if p.count <= most { return p }
+        let last: String = name(p)
+        if last.count + 4 >= most { return ".../" + (last.count > most - 4 ? String(last.prefix(max(1, most - 7))) + "..." : last) }
+        let head: Int = min(20, max(4, most - last.count - 3))
+        return String(p.prefix(head)) + "..." + String(p.suffix(max(1, most - head - 3)))
+    }
+}
+
+// Test hook: act as if the made-up user in this folder were you. Set only by the test hooks; the Clean key does nothing then.
+enum TestHome {
+    static var dir: String?
+    // the date a file was added to its folder can't be made up, so made-up files go by their changed date alone
+    static var changedDatesOnly = false
+}
+
+// Which disk a file is on. macOS keeps itself and your files on two volumes (the system one and its Data volume) that
+// share one space and one name in Finder: here they're one disk.
+enum Disks {
+    static let system: Int32 = 0
+    private static let systemDevices: Set<Int32> = {
+        var s = Set<Int32>()
+        for p in ["/", "/System/Volumes/Data"] { if let d = device(p) { s.insert(d) } }
+        return s
+    }()
+    static func device(_ path: String) -> Int32? {
+        var st = stat()
+        return lstat(path, &st) == 0 ? Int32(st.st_dev) : nil
+    }
+    // by the file itself, so a folder reached through a link counts on the disk it's really on
+    static func at(_ path: String) -> Int32 {
+        guard let d = device(path) else { return system }
+        return systemDevices.contains(d) ? system : d
+    }
+    // On a network folder? Asked from the list of mounts, without touching the folder: that could hang while it's offline.
+    static func onNetwork(_ path: String) -> Bool {
+        var mounts: UnsafeMutablePointer<statfs>? = nil
+        let n: Int32 = getmntinfo_r_np(&mounts, MNT_NOWAIT)
+        guard n > 0, let list = mounts else { return false }
+        defer { free(list) }
+        var best: Int = -1
+        var local = true
+        for i in 0..<Int(n) {
+            let m: statfs = list[i]
+            let at: String = withUnsafeBytes(of: m.f_mntonname) { raw in
+                String(cString: raw.bindMemory(to: CChar.self).baseAddress!)
+            }
+            if at != "/" && !Paths.under(path, at) { continue }
+            if at.count > best { best = at.count; local = (m.f_flags & UInt32(MNT_LOCAL)) != 0 }
+        }
+        return !local
+    }
+}
+
+// A disk the top panel can show.
+struct DriveInfo {
+    let id: Int32
+    let name: String
+    let free: Int64
+    let total: Int64
+    let removable: Bool
+
+    // Called off the main thread: a disk that's asleep takes seconds to wake.
+    static func all() -> [DriveInfo] {
+        let own = Engine.disk()   // the same free space the rest of the app shows
+        var out: [DriveInfo] = [DriveInfo(id: Disks.system, name: Engine.diskName(), free: own.free, total: own.total, removable: false)]
+        let keys: [URLResourceKey] = [.volumeNameKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey, .volumeAvailableCapacityForImportantUsageKey,
+                                      .volumeIsLocalKey, .volumeIsInternalKey, .volumeIsBrowsableKey, .volumeIsEjectableKey, .volumeIsRemovableKey, .volumeIsReadOnlyKey]
+        let urls: [URL] = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: [.skipHiddenVolumes]) ?? []
+        for u in urls where !Disks.onNetwork(u.path) {
+            guard let v = try? u.resourceValues(forKeys: Set(keys)) else { continue }
+            // no network folders, nothing hidden, nothing that can't be cleaned anyway
+            if v.volumeIsLocal != true || v.volumeIsBrowsable == false || v.volumeIsReadOnly == true { continue }
+            let total: Int64 = Int64(v.volumeTotalCapacity ?? 0)
+            let id: Int32 = Disks.at(u.path)
+            if total <= 0 || id == Disks.system || out.contains(where: { $0.id == id }) || isDiskImage(u) { continue }
+            let important: Int64 = v.volumeAvailableCapacityForImportantUsage ?? 0   // 0 on disks that aren't a Mac's own format
+            let free: Int64 = important > 0 ? important : Int64(v.volumeAvailableCapacity ?? 0)
+            let outside: Bool = v.volumeIsInternal == false || v.volumeIsEjectable == true || v.volumeIsRemovable == true
+            out.append(DriveInfo(id: id, name: v.volumeName ?? u.lastPathComponent, free: free, total: total, removable: outside))
+        }
+        return out
+    }
+
+    // an opened .dmg looks like a disk; its device says what it is
+    static func isDiskImage(_ volume: URL) -> Bool {
+        guard let session = DASessionCreate(kCFAllocatorDefault),
+              let disk = DADiskCreateFromVolumePath(kCFAllocatorDefault, session, volume as CFURL),
+              let raw = DADiskCopyDescription(disk) else { return false }
+        let about = raw as NSDictionary
+        let model: String = (about[kDADiskDescriptionDeviceModelKey as String] as? String) ?? ""
+        let link: String = (about[kDADiskDescriptionDeviceProtocolKey as String] as? String) ?? ""
+        return model == "Disk Image" || link == "Virtual Interface"
+    }
+}
+
+// One line of the top panel: a disk, or the ones past the sixth together.
+struct DiskLine: Identifiable {
+    let id: Int32
+    var name: String = ""
+    var free: Int64 = 0
+    var total: Int64 = 0
+    var ticked: Int64 = 0
+    var unticked: Int64 = 0
+    var more: Int = 0
+
+    // The system's disk first, then by name. Past six, the ones with most to clean and the rest together.
+    static func arrange(_ drives: [DriveInfo], _ cats: [Cat], busy: Bool, most: Int = 6) -> [DiskLine] {
+        func ticked(_ d: Int32) -> Int64 { cats.reduce(Int64(0)) { $0 + $1.cleanOn(d) } }
+        func unticked(_ d: Int32) -> Int64 {
+            cats.filter { !$0.included && !$0.isSafe && $0.kind != .trash }.reduce(Int64(0)) { $0 + ($1.on[d] ?? 0) }
+        }
+        var all: [DiskLine] = []
+        for d in drives {
+            let l = DiskLine(id: d.id, name: d.name, free: d.free, total: d.total, ticked: ticked(d.id), unticked: unticked(d.id))
+            if d.id == Disks.system || !d.removable || l.ticked + l.unticked > 0 { all.append(l) }   // a USB stick only when something on it is listed
+        }
+        var others = Set<Int32>()
+        for c in cats { others.formUnion(c.on.keys); others.formUnion(c.pickOn.keys) }
+        for d in others.sorted() where !all.contains(where: { $0.id == d }) {
+            let l = DiskLine(id: d, name: "Another disk", ticked: ticked(d), unticked: unticked(d))
+            if l.ticked + l.unticked > 0 { all.append(l) }
+        }
+        let first: [DiskLine] = all.filter { $0.id == Disks.system }
+        var rest: [DiskLine] = all.filter { $0.id != Disks.system }
+        rest.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        if first.count + rest.count <= most { return first + rest }
+        var ranked: [DiskLine] = rest
+        if !busy { ranked.sort { $0.ticked != $1.ticked ? $0.ticked > $1.ticked : $0.unticked > $1.unticked } }
+        let keep = Set(ranked.prefix(most - 2).map { $0.id })
+        let shown: [DiskLine] = rest.filter { keep.contains($0.id) }
+        let left: [DiskLine] = rest.filter { !keep.contains($0.id) }
+        let together = DiskLine(id: -1, ticked: left.reduce(Int64(0)) { $0 + $1.ticked }, unticked: left.reduce(Int64(0)) { $0 + $1.unticked }, more: left.count)
+        return first + shown + [together]
+    }
+
+    // From 100 GB up, no decimals: "about 620 GB"
+    static func round(_ b: Int64) -> String {
+        b >= 107_374_182_400 && b < 1_073_688_136_909 ? String(format: "%.0f GB", Double(b) / 1_073_741_824) : Engine.fmt(b)
+    }
+
+    // "about": files can be in use, and what goes to the Trash frees nothing yet
+    func says(scanning: Bool) -> String {
+        if more > 0 || total <= 0 {
+            if ticked > 0 { return Engine.fmt(ticked) + " ticked" }
+            if unticked > 0 { return Engine.fmt(unticked) + " not ticked" }
+            return scanning ? "" : "nothing found"
+        }
+        let now: String = DiskLine.round(free)
+        if scanning { return now + " free" }
+        if ticked <= 0 { return unticked > 0 ? now + " free" : now + " free, nothing found" }
+        let after: String = DiskLine.round(free + ticked)
+        if after == now { return now + " free, " + Engine.fmt(ticked) + " ticked" }
+        return now + " free  \u{2192}  about " + after + " after cleaning"
+    }
+
+    // the bar's parts in points: used, ticked, not ticked (the rest is free). However little is ticked, it can be seen.
+    func parts(_ width: CGFloat) -> (used: CGFloat, ticked: CGFloat, unticked: CGFloat) {
+        if total <= 0 { return (0, 0, 0) }
+        let all: Double = Double(total)
+        let used: Double = min(1, max(0, Double(total - free) / all))
+        let sel: Double = min(used, Double(ticked) / all)
+        let rev: Double = min(used - sel, Double(unticked) / all)
+        var a: CGFloat = width * CGFloat(used - sel - rev)
+        var b: CGFloat = width * CGFloat(sel)
+        var c: CGFloat = width * CGFloat(rev)
+        if ticked > 0 && b < 5 { b = 5; a = max(0, a - 5) }
+        if unticked > 0 && c < 5 { c = 5; a = max(0, a - 5) }
+        return (a, b, c)
+    }
+}
+
+// Folders people have moved, by the settings Claude Code, Codex and Hugging Face read (a Mac app sees them when they're
+// set for the whole Mac, or when it's opened from a terminal that has them). A folder counts only when what's inside is
+// plainly that tool's, so a wrong setting can never point a clean at your own projects.
+enum Moved {
+    private static var found: [String: String] = [:]   // "" = looked, nothing
+    private static let lock = NSLock()
+    static func reset() { lock.lock(); found = [:]; lock.unlock() }
+
+    static func of(_ what: String) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        if let v = found[what] { return v.isEmpty ? nil : v }
+        let v: String? = look(what)
+        found[what] = v ?? ""
+        return v
+    }
+
+    private static func look(_ what: String) -> String? {
+        switch what {
+        case "CLAUDE":
+            guard let d = real("CLAUDE_CONFIG_DIR", usual: ".claude"), all(d + "/projects", "^-[A-Za-z0-9-]*$") else { return nil }
+            return d
+        case "CODEX":
+            guard let d = real("CODEX_HOME", usual: ".codex"), all(d + "/sessions", "^[0-9]{4}$") else { return nil }
+            return d
+        case "HF":
+            guard let d = real("HF_HOME", usual: ".cache/huggingface"), all(d + "/hub", "^((models|datasets|spaces)--.*|\\.locks)$") else { return nil }
+            return d
+        default:
+            return nil
+        }
+    }
+
+    private static func real(_ setting: String, usual: String) -> String? {
+        guard let raw = getenv(setting) else { return nil }
+        var p: String = (String(cString: raw) as NSString).expandingTildeInPath
+        guard p.hasPrefix("/") else { return nil }
+        p = Paths.plain((p as NSString).standardizingPath)
+        var isDir: ObjCBool = false
+        guard p.split(separator: "/").count >= 2, !Disks.onNetwork(p), FileManager.default.fileExists(atPath: p, isDirectory: &isDir), isDir.boolValue else { return nil }
+        if Paths.under(p, Paths.plain(Engine.u(usual).path)) || Paths.under(Paths.plain(Engine.home.path), p) { return nil }
+        return p
+    }
+
+    private static func all(_ dir: String, _ name: String) -> Bool {
+        let subs: [String] = Engine.dirs(URL(fileURLWithPath: dir)).map { $0.lastPathComponent }
+        return !subs.isEmpty && subs.allSatisfy { $0.range(of: name, options: .regularExpression) != nil }
+    }
+
+    static func holds(_ what: String, _ path: String) -> Bool {
+        guard let d = of(what) else { return false }
+        return path.hasPrefix(d + "/")
+    }
+
+    // one of the folders the cleanup list names inside a moved one: only these may be cleaned outside your home folder
+    static func isListed(_ path: String) -> Bool {
+        let p: String = Paths.plain(path)
+        if let d = of("CLAUDE"), p == d + "/projects" || p == d + "/file-history" { return true }
+        if let d = of("CODEX"), p == d + "/sessions" { return true }
+        if let d = of("HF"), p == d + "/hub" { return true }
+        return false
+    }
+}
+
+// MARK: - Old AI chats
+
+// What a chat file is to you: a helper agent's log, an extra (undo points, tool outputs), or the chat itself.
+enum Pile: String, CaseIterable { case helpers, extras, chats }
+
+final class ChatRow: Identifiable {
+    let pile: Pile
+    let key: String            // which chat it belongs to
+    let path: String?          // what a tick or an always-keep is set on (nil: shown only)
+    var main: String?          // the chat's own file, where its name is
+    var title: String?
+    var place: String?
+    var old: Int64 = 0         // bytes old enough to go
+    var used = Date.distantPast
+    var id: String { pile.rawValue + "|" + (path ?? key) }
+    init(pile: Pile, key: String, path: String?) { self.pile = pile; self.key = key; self.path = path }
+}
+
+enum Chats {
+    static func token(_ p: Pile) -> String { "group:" + p.rawValue }   // a whole pile, as a pick
+
+    static func isCodex(_ path: String) -> Bool { path.contains("/.codex/") || Moved.holds("CODEX", path) }
+
+    static func of(_ path: String) -> Pile {
+        if isCodex(path) { return .chats }
+        var rel: String = ""
+        if let r = path.range(of: "/.claude/projects/") { rel = String(path[r.upperBound...]) }
+        else if let own = Moved.of("CLAUDE"), path.hasPrefix(own + "/projects/") { rel = String(path.dropFirst(own.count + 10)) }
+        else { return .extras }   // file-history: undo points
+        if rel.contains("/subagents/") { return .helpers }
+        return rel.split(separator: "/").count == 2 && rel.hasSuffix(".jsonl") ? .chats : .extras
+    }
+
+    // A chat's name file stays for as long as its chat does.
+    static func isNameOfLiveChat(_ path: String) -> Bool {
+        path.hasSuffix("/custom-title.json") && FileManager.default.fileExists(atPath: Paths.parent(path) + ".jsonl")
+    }
+
+    // Is this file covered by what was picked: its whole pile, or the row it belongs to?
+    static func picked(_ path: String, _ picks: [String]) -> Bool {
+        let t: String = token(of(path))
+        return picks.contains { $0 == t || Paths.under(path, $0) }
+    }
+
+    static func pickName(_ c: Cat) -> String {
+        var n: [String] = []
+        if c.picks.contains(token(.helpers)) { n.append("AI helpers' logs") }
+        if c.picks.contains(token(.extras)) { n.append("undo history and saved results") }
+        if c.picks.contains(token(.chats)) { n.append("old chats") }
+        let logs: Int = c.picks.filter { $0.hasSuffix("/subagents") }.count
+        let single: Int = c.picks.filter { !$0.hasPrefix("group:") }.count - logs
+        if logs > 0 { n.append("AI helpers' logs from \(logs) chat" + (logs == 1 ? "" : "s")) }
+        if single > 0 { n.append("\(single) picked chat" + (single == 1 ? "" : "s")) }
+        return n.isEmpty ? c.name : "AI chats: " + n.joined(separator: ", ")
+    }
+
+    static func pickShort(_ c: Cat) -> String {
+        let harmless: Bool = c.picks.allSatisfy { $0 == token(.helpers) || $0 == token(.extras) || $0.hasSuffix("/subagents") }
+        return harmless ? "Your chats stay" : c.short
+    }
+
+    static let uuid = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+    static func lastUUID(_ s: String) -> String? {
+        guard let rx = try? NSRegularExpression(pattern: uuid) else { return nil }
+        let ns = s as NSString
+        guard let m = rx.matches(in: s, range: NSRange(location: 0, length: ns.length)).last else { return nil }
+        return ns.substring(with: m.range).lowercased()
+    }
+
+    // Every row that has something old enough to go, biggest first, and how many chats were used too recently to be touched.
+    static func read(_ c: Cat, stop: @escaping () -> Bool) -> (rows: [ChatRow], live: Int) {
+        let cutoff = Date().addingTimeInterval(-Double(c.ageMinutes) * 60)
+        var rows: [String: ChatRow] = [:]
+        var mains: [String: (path: String, used: Date)] = [:]
+        let skip: [String] = Custom.skip
+        let kept: [String] = Keep.all + Keep.builtIn
+        for root in Engine.liveRoots(c) {
+            let cnt = Counter()
+            Engine.walk(URL(fileURLWithPath: root), exclude: c.exclude, kept: [], cnt: cnt) { (url: URL, size: Int64, age: Date) in
+                if stop() { cnt.cancel = true; return }
+                let path: String = Paths.plain(url.path)
+                guard path.hasPrefix(root + "/") else { return }
+                let pile: Pile = Chats.of(path)
+                let rel: [String] = path.dropFirst(root.count + 1).split(separator: "/").map(String.init)
+                guard let name = rel.last else { return }
+                var key: String = ""
+                var on: String? = nil
+                if Chats.isCodex(path) {
+                    key = Chats.lastUUID(name) ?? name; on = path
+                } else if root.hasSuffix("file-history") {
+                    key = rel[0]
+                } else {
+                    key = rel.count > 1 ? rel[1] : rel[0]
+                    if key.hasSuffix(".jsonl") { key = String(key.dropLast(6)) }
+                    if pile == .chats { on = path }
+                    if pile == .helpers && rel.count > 1 { on = root + "/" + rel[0] + "/" + rel[1] + "/subagents" }
+                }
+                if pile == .chats { mains[key] = (path, age) }
+                if Keep.isKept(path, kept) || Chats.isNameOfLiveChat(path) { return }
+                if pile == .extras && Custom.isSkipped(path, skip) { return }
+                let id: String = pile.rawValue + "|" + (on ?? key)
+                let row: ChatRow = rows[id] ?? ChatRow(pile: pile, key: key, path: on)
+                rows[id] = row
+                if age < cutoff { row.old += size }
+                if age > row.used { row.used = age }
+            }
+        }
+        for row in rows.values { if let m = mains[row.key] { row.main = m.path; row.used = m.used } }
+        let live: Int = mains.values.filter { $0.used >= cutoff }.count
+        let out: [ChatRow] = rows.values.filter { $0.old > 0 }.sorted { $0.old != $1.old ? $0.old > $1.old : $0.id < $1.id }
+        return (out, live)
+    }
+
+    // ---- names, read from the chat's own files on this Mac; nothing is sent anywhere ----
+    struct Named { var at = Date.distantPast; var title: String? = nil; var folder: String? = nil }
+    private static var cache: [String: Named] = [:]
+    private static let lock = NSLock()
+
+    static func nameOf(_ row: ChatRow, codex: [String: String]) -> (title: String, place: String) {
+        if let p = row.path, isCodex(p) {
+            let t: String? = lastUUID(Paths.name(p)).flatMap { codex[$0] }
+            return (t ?? "Unnamed Codex chat", "Codex")
+        }
+        guard let main = row.main, let n = named(main) else {
+            return (row.pile == .chats ? "Unnamed chat" : "A chat that's already gone", "Claude Code")
+        }
+        var place: String = "Claude Code"
+        if let f = n.folder { place = f.contains("/scratch-workspaces/") ? "No folder" : Paths.mid(f, 34) }
+        return (n.title ?? "Unnamed chat", place)
+    }
+
+    // The chat that worked in a folder (an agent's private workspace), by the newest chat kept for that folder.
+    static func titleOfFolder(_ folder: String) -> String? {
+        let code: String = folder.replacingOccurrences(of: "[^A-Za-z0-9]", with: "-", options: .regularExpression)
+        let dir: String = (Moved.of("CLAUDE") ?? Engine.u(".claude").path) + "/projects/" + code
+        let keys: [URLResourceKey] = [.contentModificationDateKey]
+        guard let files = try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: dir), includingPropertiesForKeys: keys) else { return nil }
+        var best: URL? = nil
+        var at = Date.distantPast
+        for f in files where f.pathExtension == "jsonl" {
+            let v = try? f.resourceValues(forKeys: Set(keys))
+            let d: Date = v?.contentModificationDate ?? Date.distantPast
+            if best == nil || d > at { best = f; at = d }
+        }
+        guard let b = best, let n = named(b.path) else { return nil }
+        return n.title ?? "Unnamed chat"
+    }
+
+    static func named(_ file: String) -> Named? {
+        let url = URL(fileURLWithPath: file)
+        guard let v = try? url.resourceValues(forKeys: [.contentModificationDateKey]) else { return nil }
+        let at: Date = v.contentModificationDate ?? Date.distantPast
+        lock.lock(); let old: Named? = cache[file]; lock.unlock()
+        if let o = old, o.at == at { return o }
+        guard let h = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? h.close() }
+        let head: Data = part(h, from: 0, 512 * 1024)
+        let end: UInt64 = (try? h.seekToEnd()) ?? 0
+        let tail: Data = part(h, from: end > 1_048_576 ? end - 1_048_576 : 0, 1_048_576)
+        var n = Named(at: at)
+        let side = URL(fileURLWithPath: String(file.dropLast(6)) + "/custom-title.json")
+        if let d = try? Data(contentsOf: side) { n.title = last(d, "customTitle") }
+        if n.title == nil { n.title = last(tail, "customTitle") }
+        if n.title == nil { n.title = last(head, "customTitle") }
+        if n.title == nil { n.title = last(tail, "aiTitle") }
+        if n.title == nil { n.title = last(head, "aiTitle") }
+        if n.title == nil { n.title = firstWords(head) }
+        n.folder = value(head, "cwd", fromEnd: false)
+        lock.lock(); cache[file] = n; lock.unlock()
+        return n
+    }
+
+    private static func part(_ h: FileHandle, from: UInt64, _ most: Int) -> Data {
+        do {
+            try h.seek(toOffset: from)
+            return try h.read(upToCount: most) ?? Data()
+        } catch { return Data() }
+    }
+
+    private static func last(_ data: Data, _ field: String) -> String? { tidy(value(data, field, fromEnd: true)) }
+
+    // "field":"text", the last (or first) one in the data that has text in it
+    static func value(_ data: Data, _ field: String, fromEnd: Bool) -> String? {
+        let mark = Data(("\"" + field + "\":").utf8)
+        var from: Int = data.startIndex
+        var to: Int = data.endIndex
+        while from < to, let r = data.range(of: mark, options: fromEnd ? .backwards : [], in: from..<to) {
+            var i: Int = r.upperBound
+            while i < data.endIndex && data[i] == 0x20 { i += 1 }
+            if i < data.endIndex && data[i] == 0x22 {   // the opening quote
+                let start: Int = i
+                i += 1
+                while i < data.endIndex && data[i] != 0x22 { i += data[i] == 0x5C ? 2 : 1 }   // a backslash covers the next one
+                if i < data.endIndex && i > start + 1 {
+                    let whole: Data = Data("[".utf8) + data.subdata(in: start..<(i + 1)) + Data("]".utf8)
+                    if let a = try? JSONSerialization.jsonObject(with: whole) as? [String], let s = a.first { return s }
+                }
+            }
+            if fromEnd { to = r.lowerBound } else { from = r.upperBound }
+        }
+        return nil
+    }
+
+    private static func tidy(_ s: String?) -> String? {
+        guard let s = s else { return nil }
+        let t: String = s.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+        if t.isEmpty { return nil }
+        return t.count > 90 ? String(t.prefix(90)) + "\u{2026}" : t
+    }
+
+    // A chat nobody named: the first thing you asked in it.
+    private static func firstWords(_ head: Data) -> String? {
+        let mark = Data("\"type\":\"user\"".utf8)
+        for line in head.split(separator: 0x0A).prefix(200) {
+            let d = Data(line)
+            guard d.range(of: mark) != nil else { continue }
+            guard let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any], let m = o["message"] as? [String: Any] else { continue }
+            var text: String? = m["content"] as? String
+            if let parts = m["content"] as? [[String: Any]] {
+                for p in parts { if let t = p["text"] as? String { text = t; break } }
+            }
+            guard let t = tidy(text), !t.hasPrefix("<") else { continue }
+            return t
+        }
+        return nil
+    }
+
+    static func codexNames() -> [String: String] {
+        let file: String = (Moved.of("CODEX") ?? Engine.u(".codex").path) + "/session_index.jsonl"
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: file)) else { return [:] }
+        var out: [String: String] = [:]
+        for line in data.split(separator: 0x0A) {
+            guard let o = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+                  let id = o["id"] as? String, let t = tidy(o["thread_name"] as? String) else { continue }
+            out[id.lowercased()] = t
+        }
+        return out
+    }
+}
+
+// MARK: - What's in the Trash
+
+struct BinItem: Identifiable {
+    let id: String   // its path in the Trash
+    let name: String
+    let size: Int64
+    let added: Date?
+    let dir: Bool
+}
+
+enum Bin {
+    // nil when macOS won't let the app look. macOS doesn't reliably say where a file came from, so that's not shown.
+    static func read(_ dir: String) -> [BinItem]? {
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: dir) { return [] }
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .totalFileAllocatedSizeKey, .fileSizeKey, .addedToDirectoryDateKey, .contentModificationDateKey]
+        guard let items = try? fm.contentsOfDirectory(at: URL(fileURLWithPath: dir), includingPropertiesForKeys: keys) else { return nil }
+        var out: [BinItem] = []
+        for u in items where u.lastPathComponent != ".DS_Store" {
+            guard let v = try? u.resourceValues(forKeys: Set(keys)) else { continue }
+            let link: Bool = v.isSymbolicLink == true
+            let isDir: Bool = v.isDirectory == true && !link
+            var size: Int64 = link ? 0 : Int64(v.totalFileAllocatedSize ?? v.fileSize ?? 0)
+            if isDir {
+                let cnt = Counter()
+                size = 0
+                Engine.walk(u, exclude: [], kept: [], cnt: cnt) { (_: URL, s: Int64, _: Date) in size += s }
+            }
+            let when: Date? = TestHome.changedDatesOnly ? v.contentModificationDate : v.addedToDirectoryDate   // when it was put in the Trash
+            out.append(BinItem(id: u.path, name: u.lastPathComponent, size: size, added: when, dir: isDir))
+        }
+        return out.sorted { $0.size != $1.size ? $0.size > $1.size : $0.name < $1.name }
+    }
+}
+
+// MARK: - What's inside an item
+
+// What measuring a folder finds: its size, its newest and oldest file, and what kind of files it holds
+struct FolderSize {
+    var size: Int64 = 0
+    var oldSize: Int64 = 0                      // the part older than the item's age
+    var newest = Date.distantPast               // with the folder's own changed date, as the clean counts a whole subfolder
+    var newestFile = Date.distantPast           // files only
+    var oldest: Date? = nil                     // its oldest file; nil when it has none
+    var own = Date.distantPast                  // the folder's own age, which decides for a folder with no files
+    var holds: String? = nil
+    var title: String? = nil
+    var denied = false
+
+    static let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .totalFileAllocatedSizeKey, .fileSizeKey,
+                                         .contentModificationDateKey, .creationDateKey, .addedToDirectoryDateKey]
+
+    // nil when the list has moved on meanwhile
+    static func measure(_ path: String, _ cat: Cat, top: Bool, stop: () -> Bool) -> FolderSize? {
+        var m = FolderSize()
+        let url = URL(fileURLWithPath: path)
+        let cutoff = Date().addingTimeInterval(-Double(cat.ageChoice ? cat.ageMinutes : 0) * 60)
+        let name: String = Paths.name(path)
+        var model = false
+        if top && cat.id == "scratch" {
+            m.title = Chats.titleOfFolder(path) ?? unnamed(name)
+        } else if cat.id == "hf", name.hasPrefix("models--") || name.hasPrefix("datasets--") {
+            let bare: String = name.components(separatedBy: "--").dropFirst().joined(separator: "/")
+            model = name.hasPrefix("models--")
+            m.title = bare + (model ? "" : " (data)")
+        }
+        if let v = try? url.resourceValues(forKeys: Set(keys)) {
+            m.own = Engine.ageDate(v)
+            m.newest = v.contentModificationDate ?? Date.distantPast
+        }
+        var kinds = FolderSummary.Tally()
+        var refused = false
+        let e = FileManager.default.enumerator(at: url, includingPropertiesForKeys: keys, options: [], errorHandler: { _, _ in refused = true; return true })
+        guard let files = e else { m.denied = true; m.holds = "Couldn't look inside"; return m }
+        for case let u as URL in files {
+            if stop() { return nil }
+            guard let v = try? u.resourceValues(forKeys: Set(keys)) else { continue }
+            if v.isSymbolicLink == true { continue }
+            if v.isDirectory == true {
+                if cat.exclude.contains(u.lastPathComponent) { files.skipDescendants() }
+                continue
+            }
+            if v.isRegularFile != true { continue }
+            let len: Int64 = Int64(v.totalFileAllocatedSize ?? v.fileSize ?? 0)
+            let t: Date = Engine.ageDate(v)
+            m.size += len
+            if t < cutoff { m.oldSize += len }
+            if t > m.newest { m.newest = t }
+            if t > m.newestFile { m.newestFile = t }
+            if let o = m.oldest { if t < o { m.oldest = t } } else { m.oldest = t }
+            kinds.add(u.lastPathComponent, len, near: files.level <= 2)
+        }
+        m.denied = refused && m.oldest == nil
+        if m.denied { m.holds = "Couldn't look inside" }
+        else if m.title != nil && cat.id == "hf" { m.holds = model ? "AI model" : "Data for AI" }
+        else { m.holds = kinds.say() }
+        return m
+    }
+
+    // an agent's folder whose chat is gone: its name is a code that starts with the day it was made
+    static func unnamed(_ name: String) -> String? {
+        guard name.range(of: "^scratch-[0-9]{4}-[0-9]{2}-[0-9]{2}-", options: .regularExpression) != nil else { return nil }
+        let read = DateFormatter()
+        read.locale = Locale(identifier: "en_US_POSIX"); read.dateFormat = "yyyy-MM-dd"
+        guard let d = read.date(from: String(name.dropFirst(8).prefix(10))) else { return nil }
+        read.dateFormat = "d MMM yyyy"
+        return "Unnamed folder, " + read.string(from: d)
+    }
+}
+
+// A row in an item's file list. Made off the main thread, then only changed on it.
+final class InsideEntry: Identifiable {
+    let path: String
+    let name: String
+    let dir: Bool
+    let depth: Int
+    weak var up: InsideEntry?
+    var m = FolderSize()
+    var timed = false          // measured (a file always is)
+    var opened = false
+    var all = false            // its small ones are shown too
+    var kids: [InsideEntry]? = nil
+    var group = 0
+    var id: String { path }
+    var isEmptyFolder: Bool { dir && timed && m.oldest == nil && !m.denied }
+    init(path: String, dir: Bool, depth: Int, up: InsideEntry?) {
+        self.path = path; self.name = Paths.name(path); self.dir = dir; self.depth = depth; self.up = up
+    }
+
+    // how many of its rows show when it's open
+    var shown: Int {
+        let n: Int = kids?.count ?? 0
+        if all { return min(n, 300) }
+        return n <= InsideRules.first + 2 ? n : InsideRules.first
+    }
+
+    // the files and folders directly in a folder; nil when it can't be read
+    static func list(_ dir: String, _ cat: Cat, depth: Int, up: InsideEntry?) -> [InsideEntry]? {
+        guard let items = try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: dir), includingPropertiesForKeys: FolderSize.keys) else { return nil }
+        var out: [InsideEntry] = []
+        for u in items {
+            guard let v = try? u.resourceValues(forKeys: Set(FolderSize.keys)), v.isSymbolicLink != true else { continue }
+            let path: String = Paths.plain(u.path)
+            if v.isDirectory == true {
+                if cat.topLevelOnly || cat.exclude.contains(u.lastPathComponent) { continue }
+                out.append(InsideEntry(path: path, dir: true, depth: depth, up: up))
+            } else if v.isRegularFile == true {
+                if let x = cat.extensions, !x.contains(u.pathExtension.lowercased()) { continue }
+                let e = InsideEntry(path: path, dir: false, depth: depth, up: up)
+                e.m = fileSize(v); e.timed = true
+                out.append(e)
+            }
+        }
+        return out
+    }
+
+    static func fileSize(_ v: URLResourceValues) -> FolderSize {
+        var m = FolderSize()
+        let t: Date = Engine.ageDate(v)
+        m.size = Int64(v.totalFileAllocatedSize ?? v.fileSize ?? 0)
+        m.newest = t; m.newestFile = t; m.oldest = t; m.own = t
+        return m
+    }
+}
+
+// What a tick, a keep and the age mean for each row, worked out from the item as it is now.
+struct InsideRules {
+    static let first = 8       // each group's small ones wait behind its own "Show the other 149"
+    let cat: Cat
+    let roots: [String]
+    let skip: [String]         // what you chose to always keep
+    let tops: [String: Date]   // a subfolder's newest date, once measured
+    let now = Date()
+
+    var whole: Bool { cat.checked }   // ticked: everything here goes unless unticked
+    var age: Int { cat.ageChoice ? cat.ageMinutes : 0 }
+
+    func inheritedSkip(_ p: String) -> Bool {
+        let parent: String = Paths.parent(p)
+        return !roots.contains(parent) && Custom.isSkipped(parent, skip)
+    }
+    func kept(_ p: String) -> Bool { Custom.isSkipped(p, skip) }
+    // a folder around it is picked, so it's picked too
+    func inheritedPick(_ p: String) -> Bool { cat.picks.contains { p.hasPrefix($0 + "/") } }
+    func on(_ p: String) -> Bool { !kept(p) && (whole || cat.picks.contains(p) || inheritedPick(p)) }
+    func locked(_ p: String) -> Bool { inheritedSkip(p) || (!whole && (inheritedPick(p) || kept(p))) }
+    func own(_ e: InsideEntry) -> Bool { !e.dir && cat.stays(e.path) }   // your own document, loose in the temporary folder
+
+    // 2 it goes, 1 some of it goes (newer files stay), 0 it stays
+    func ageOf(_ e: InsideEntry) -> Int {
+        if whole && own(e) { return 0 }   // stays, whatever its age
+        if age <= 0 { return 2 }
+        let cut = now.addingTimeInterval(-Double(age) * 60)
+        if cat.kind == .subfolders {   // a whole subfolder goes only when nothing in it is newer
+            guard let root = roots.first(where: { e.path.hasPrefix($0 + "/") }) else { return 2 }
+            let rel: String = String(e.path.dropFirst(root.count + 1))
+            let top: String = root + "/" + (rel.components(separatedBy: "/").first ?? "")
+            if top == e.path && !e.dir { return e.m.newest < cut ? 2 : 0 }
+            if top == e.path { return !e.timed || e.m.newest < cut ? 2 : 0 }
+            guard let t = tops[top] else { return 2 }   // not measured yet
+            return t < cut ? 2 : 0
+        }
+        if !e.dir { return e.m.newest < cut ? 2 : 0 }
+        if !e.timed { return 2 }
+        guard let oldest = e.m.oldest else { return e.m.own < cut ? 2 : 0 }   // no files in it: its own date decides
+        if e.m.newestFile < cut { return 2 }
+        return oldest >= cut ? 0 : 1
+    }
+
+    // 0 old enough, 1 newer or partly newer (look before ticking), 3 your own documents, 2 kept by you
+    func group(_ e: InsideEntry) -> Int {
+        if kept(e.path) { return 2 }
+        if own(e) { return 3 }
+        let a: Int = ageOf(e)
+        return a == 0 || (a == 1 && !whole) ? 1 : 0   // a hand tick takes the new files in a folder too
+    }
+
+    // only part of this folder: some ticked in it, or some kept in a ticked one
+    func partly(_ e: InsideEntry) -> Bool {
+        if !e.dir { return false }
+        let at: String = e.path + "/"
+        if on(e.path) { return skip.contains { $0.hasPrefix(at) } }
+        return !whole && cat.picks.contains { $0.hasPrefix(at) }
+    }
+
+    // Its folder is ticked and this one shouldn't go: the folder's tick can become ticks on everything else listed in it.
+    func leavable(_ e: InsideEntry) -> Bool {
+        if whole { return false }
+        var n = 0
+        var at: InsideEntry = e
+        while let up = at.up {
+            n += up.kids?.count ?? 0
+            if cat.picks.contains(up.path) { return n <= 2000 }
+            at = up
+        }
+        return false
+    }
+    func canLeave(_ e: InsideEntry) -> Bool { !kept(e.path) && leavable(e) }
+
+    // the picks once this one is left out. Files that turn up in the folder later are not ticked.
+    func leave(_ e: InsideEntry) -> Set<String> {
+        var p: Set<String> = cat.picks
+        var at: InsideEntry = e
+        while let up = at.up {
+            for k in up.kids ?? [] where k.path != at.path { p.insert(k.path) }
+            if p.remove(up.path) != nil { return p }
+            at = up
+        }
+        return cat.picks
+    }
+
+    func heading(_ group: Int) -> String {
+        let a: String = Engine.fmtAge(cat.ageMinutes)
+        switch group {
+        case 2: return "Kept by you, never cleaned"
+        case 3: return whole ? "Look like your own files, so these stay" : "Look like your own files. Check first"
+        case 1: return whole ? "Newer than \(a), so these stay" : "New, or has files newer than \(a). Check first"
+        default: return age > 0 ? "Older than \(a), biggest first" : "Biggest first"
+        }
+    }
+}
+
+// How one row reads
+struct InsideText {
+    var title: String = ""
+    var sub: String = ""
+    var size: String = ""
+    var on = false         // ticked
+    var part = false       // ticked in part
+    var locked = false     // something around it, or its age, decides
+    var dim = false
+    var warn = false
+
+    static func of(_ e: InsideEntry, _ r: InsideRules) -> InsideText {
+        var t = InsideText()
+        let cat: Cat = r.cat
+        let ast: Int = r.whole ? r.ageOf(e) : 2
+        let kept: Bool = r.kept(e.path)
+        let ticked: Bool = r.on(e.path)
+        let tooNew: Bool = r.whole && !kept && ast == 0
+        let partly: Bool = r.partly(e)
+        t.locked = (r.locked(e.path) && !r.canLeave(e)) || tooNew
+        if kept && r.skip.contains(e.path) { t.locked = false }   // you kept this very one: a click undoes it
+        t.on = ticked && !tooNew && !partly && ast != 1
+        t.part = !t.on && !tooNew && ((ticked && (partly || ast == 1)) || (partly && !t.locked))
+        t.dim = kept || tooNew
+
+        let aged: Bool = r.age > 0 && cat.kind == .contents
+        let part: Bool = e.dir && aged && e.timed && e.m.oldSize < e.m.size && e.m.oldSize > 0 && !kept   // part of it is new
+        let bytes: Int64 = part && r.whole ? e.m.oldSize : e.m.size   // what this row would free
+        if !e.timed { t.size = "\u{2026}" }
+        else if e.m.denied { t.size = "unknown" }
+        else if e.m.size == 0 { t.size = "empty" }
+        else { t.size = e.m.size < 1024 ? "under 1 KB" : Engine.fmt(bytes) }
+
+        // its name in plain words when it has one, then what it is or holds, and when it last changed
+        var title: String? = e.m.title
+        var about: String? = e.dir ? e.m.holds : nil
+        var ownLetters = false   // starts with a file's own name, which keeps its letters
+        if let known = cat.names[e.name.lowercased()] {
+            let k: [String] = known.components(separatedBy: "|")
+            title = k[0]
+            if e.dir { if k.count > 1 { about = k[1] } }
+            else { about = e.name + (k.count > 1 ? "  \u{00B7}  " + k[1] : ""); ownLetters = true }
+        } else if title == nil, e.depth == 0, let plain = cat.titleFor(e.name) {
+            title = plain
+            let papers: Bool = (e.m.holds ?? "").lowercased().contains("documents")
+            about = e.name + (papers ? "  \u{00B7}  has documents" : "")
+            ownLetters = true
+        }
+        t.title = title ?? e.name
+        let last: Date = e.m.newestFile
+        let when: String? = last == Date.distantPast ? nil : "changed " + FolderSummary.ago(last)
+        let newer: Bool = !r.whole && !kept && e.timed && r.ageOf(e) == 0
+        var flag: String? = nil
+        if kept && e.group != 2 { flag = "Kept by you" }
+        else if newer && (e.group == 0 || e.depth > 0) { flag = "Newer than " + Engine.fmtAge(cat.ageMinutes) }
+        else if tooNew && (e.group == 0 || e.depth > 0) { flag = "too new, stays" }
+        var piece: String? = nil
+        if part { piece = r.whole ? "of " + Engine.fmt(e.m.size) + ", newer files stay" : "includes newer files" }
+        let said: [String?] = [flag, about, piece, when]
+        var sub: String = said.compactMap { $0 }.joined(separator: "  \u{00B7}  ")
+        if e.opened && e.kids == nil { sub = "looking inside\u{2026}" }
+        if flag != nil || !ownLetters { sub = sub.prefix(1).uppercased() + String(sub.dropFirst()) }
+        // too long: the technical name gives way, never the date
+        let room: CGFloat = 388 - 30 - InsideText.indent(e.depth) - 24
+        if e.name.count > 24, sub.contains(e.name), TextSize.width(sub, "SchibstedGrotesk-Regular", 11) > room {
+            sub = sub.replacingOccurrences(of: e.name, with: String(e.name.prefix(12)) + "\u{2026}" + String(e.name.suffix(7)))
+        }
+        t.sub = sub
+        t.warn = newer && e.group != 1
+        return t
+    }
+
+    static func indent(_ depth: Int) -> CGFloat { CGFloat(min(depth, 5)) * 20 }
+}
+
+enum TextSize {
+    static func width(_ s: String, _ font: String, _ size: CGFloat) -> CGFloat {
+        let f: NSFont = NSFont(name: font, size: size) ?? NSFont.systemFont(ofSize: size)
+        let a: [NSAttributedString.Key: Any] = [NSAttributedString.Key.font: f]
+        return (s as NSString).size(withAttributes: a).width.rounded(.up)
+    }
 }
 
 enum Engine {
     static let fm = FileManager.default
-    static let home = fm.homeDirectoryForCurrentUser
+    static let home: URL = TestHome.dir.map { URL(fileURLWithPath: $0) } ?? fm.homeDirectoryForCurrentUser
     static let hour = 60, day = 1440
 
     static func u(_ path: String) -> URL { home.appendingPathComponent(path) }
@@ -110,6 +1038,7 @@ enum Engine {
     static func build() -> [Cat] {
         var list: [Cat] = []
         let d = UserDefaults.standard
+        let mine: Bool = TestHome.dir == nil   // a made-up home has no saved ticks
         for def in Cleaners.load() {
             let age = Cleaners.age(def.age ?? "0")
             let kind: Kind = def.kind == "subfolders" ? .subfolders : def.kind == "trash" ? .trash : .contents
@@ -121,10 +1050,14 @@ enum Engine {
                         defaultAge: age, ageMinutes: age, lastAge: age > 0 ? age : 14 * day, checked: level == .safe)
             c.short = def.short ?? ""; c.what = def.what ?? ""; c.deletes = def.deletes ?? ""
             c.safeText = def.safe ?? ""; c.after = def.after ?? ""
+            c.plain = def.plain; c.keepText = def.keep; c.used = def.used
+            c.byChat = def.view == "chats"; c.ownFilesStay = def.ownFilesStay ?? false
+            c.titles = (def.titles ?? []).compactMap { TitleRule($0) }
+            for (k, v) in def.names ?? [:] { c.names[k.lowercased()] = v }
             guard Cleaners.installed(c) else { continue }
-            if d.object(forKey: "v4.checked.\(c.id)") != nil { c.checked = d.bool(forKey: "v4.checked.\(c.id)") }
-            if d.object(forKey: "v4.age.\(c.id)") != nil { c.ageMinutes = c.ageChoice ? d.integer(forKey: "v4.age.\(c.id)") : 0 }   // no age on caches
-            if d.object(forKey: "v4.last.\(c.id)") != nil { c.lastAge = max(1, d.integer(forKey: "v4.last.\(c.id)")) }
+            if mine, d.object(forKey: "v4.checked.\(c.id)") != nil { c.checked = d.bool(forKey: "v4.checked.\(c.id)") }
+            if mine, d.object(forKey: "v4.age.\(c.id)") != nil { c.ageMinutes = c.ageChoice ? d.integer(forKey: "v4.age.\(c.id)") : 0 }   // no age on caches
+            if mine, d.object(forKey: "v4.last.\(c.id)") != nil { c.lastAge = max(1, d.integer(forKey: "v4.last.\(c.id)")) }
             list.append(c)
         }
 
@@ -136,7 +1069,7 @@ enum Engine {
             c.isCustom = true
             c.short = "Ticked contents go; the folder itself stays"
             c.what = "A folder you added from the Storage map: " + p
-            c.deletes = "Every file inside it (older than the age you set) and the sub-folders that end up empty, except what you untick under \u{201C}Inside this folder\u{201D}. The folder itself stays."
+            c.deletes = "Every file inside it (older than the age you set) and the sub-folders that end up empty, except what you untick in its list. The folder itself stays."
             c.safeText = "Only you know. Open it and check before ticking. Protected folders inside it are skipped."
             c.after = "The files are gone, unless you choose Trash in the confirm window."
             if isFile {
@@ -144,8 +1077,8 @@ enum Engine {
                 c.deletes = "Just this file, whatever its age."; c.safeText = "Only you know. Open it and check before ticking."
                 c.after = "The file is gone, unless you choose Trash in the confirm window."
             }
-            if d.object(forKey: "v4.age.\(c.id)") != nil { c.ageMinutes = c.ageChoice ? d.integer(forKey: "v4.age.\(c.id)") : 0 }
-            if d.object(forKey: "v4.checked.\(c.id)") != nil { c.checked = d.bool(forKey: "v4.checked.\(c.id)") }
+            if mine, d.object(forKey: "v4.age.\(c.id)") != nil { c.ageMinutes = c.ageChoice ? d.integer(forKey: "v4.age.\(c.id)") : 0 }
+            if mine, d.object(forKey: "v4.checked.\(c.id)") != nil { c.checked = d.bool(forKey: "v4.checked.\(c.id)") }
             // added before the safety rules caught it: listed so it can be removed, never cleaned
             if let why = canAdd(p, existing: true) { c.refused = why; c.checked = false; c.short = "Not cleaned: \(why). Remove it from the list" }
             list.append(c)
@@ -169,9 +1102,29 @@ enum Engine {
         if banned.contains(p) { return false }
         if !allowPersonal, personalFolderOf(p) != nil { return false }
         if allowPersonal, let k = personalFolderOf(p), k != u("Downloads").path { return false }
-        return p.hasPrefix(home.path + "/") || p.hasPrefix(fm.temporaryDirectory.standardizedFileURL.path)
+        return p.hasPrefix(home.path + "/") || Moved.isListed(p) || p.hasPrefix(fm.temporaryDirectory.standardizedFileURL.path)
             || p.hasPrefix("/private/var/folders/") || p.hasPrefix("/var/folders/")
     }
+
+    // The item's folders that may be cleaned and are there now: the same rules for a whole clean, picks and lists.
+    // Never a link, never your personal folders.
+    static func allowed(_ root: URL, _ c: Cat) -> Bool {
+        guard isSafeRoot(root, allowPersonal: c.extensions != nil && c.topLevelOnly) else { return false }
+        var st = stat()
+        return lstat(root.path, &st) == 0 && (st.st_mode & S_IFMT) == S_IFDIR
+    }
+    static func liveRoots(_ c: Cat) -> [String] {
+        if c.refused != nil { return [] }
+        var out: [String] = []
+        for r in c.roots where allowed(r, c) {
+            var p: String = Paths.plain(r.path)
+            while p.count > 1 && p.hasSuffix("/") { p.removeLast() }
+            if !out.contains(p) { out.append(p) }
+        }
+        return out
+    }
+    // what stays: protected folders, what you unticked under "What's inside", and what was kept when you confirmed
+    static func keptNow(_ c: Cat) -> [String] { Keep.all + Keep.builtIn + Custom.skip + c.keptThen }
 
     static let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey,
                                          .totalFileAllocatedSizeKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey, .addedToDirectoryDateKey]
@@ -197,7 +1150,8 @@ enum Engine {
     // A file's age: the newest of changed, created and added to its folder, so photos copied, unzipped or AirDropped
     // today count as new, whatever their own date.
     static func ageDate(_ v: URLResourceValues) -> Date {
-        [v.contentModificationDate, v.creationDate, v.addedToDirectoryDate].compactMap { $0 }.max() ?? .distantPast
+        if TestHome.changedDatesOnly { return v.contentModificationDate ?? .distantPast }
+        return [v.contentModificationDate, v.creationDate, v.addedToDirectoryDate].compactMap { $0 }.max() ?? .distantPast
     }
 
     static func newest(_ dir: URL, cnt: Counter) -> Date {
@@ -236,14 +1190,16 @@ enum Engine {
 
     static func process(_ c: Cat, delete: Bool, toTrash: Bool, cnt: Counter) {
         let cutoff = Date().addingTimeInterval(-Double(c.ageMinutes) * 60)
-        let kept = Keep.all + Keep.builtIn + Custom.skip   // what you unticked under "What's inside"
+        let kept = keptNow(c)
         let trashIt = toTrash && c.kind != .trash   // emptying the Trash can't go to the Trash
         var touched = Set<String>()   // folders this clean took files out of
         func handle(_ url: URL, _ size: Int64, _ date: Date, _ cut: Date) {
             if let ext = c.extensions, !ext.contains(url.pathExtension.lowercased()) { return }
             if Keep.isKept(url.path, kept) { return }
+            if c.ownFilesStay && c.stays(url.path) { return }
+            if c.byChat && Chats.isNameOfLiveChat(url.path) { return }
             if date >= cut { if delete { cnt.skipped += 1 }; return }
-            if !delete { cnt.files += 1; cnt.bytes += size; return }
+            if !delete { cnt.files += 1; cnt.put(url.path, size); return }
             var ok = true
             do {
                 if trashIt { try fm.trashItem(at: url, resultingItemURL: nil) } else { try fm.removeItem(at: url) }
@@ -262,8 +1218,8 @@ enum Engine {
                 }
                 continue
             }
-            guard fm.fileExists(atPath: root.path), isSafeRoot(root, allowPersonal: c.extensions != nil && c.topLevelOnly) else { continue }
-            if (try? root.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true { continue }   // never follow a linked root
+            guard allowed(root, c) else { continue }
+            if c.kind == .trash && !delete && (try? fm.contentsOfDirectory(atPath: root.path)) == nil { cnt.denied = true; continue }
             if Keep.isKept(root.path, kept) { continue }
             switch c.kind {
             case .contents, .trash:
@@ -292,19 +1248,9 @@ enum Engine {
     // inside the item's own folders count, and protected, kept and "always keep" files still stay.
     static func processPicks(_ c: Cat, delete: Bool, toTrash: Bool, cnt: Counter) {
         if c.refused != nil { return }
-        let kept = Keep.all + Keep.builtIn + Custom.skip
+        let kept = keptNow(c)
         let trashIt = toTrash && c.kind != .trash
-        let allowPersonal = c.extensions != nil && c.topLevelOnly
-        // the item's own folders that exist now (the same rules as a normal clean)
-        var roots: [String] = []
-        for r in c.roots {
-            var isDir: ObjCBool = false
-            guard fm.fileExists(atPath: r.path, isDirectory: &isDir), isDir.boolValue, isSafeRoot(r, allowPersonal: allowPersonal) else { continue }
-            if (try? r.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true { continue }
-            if Keep.isKept(r.path, kept) { continue }
-            var p = r.path; while p.count > 1 && p.hasSuffix("/") { p.removeLast() }
-            roots.append(p)
-        }
+        let roots: [String] = liveRoots(c).filter { !Keep.isKept($0, kept) }
         let all = Array(c.picks)
         let picks = all.filter { p in roots.contains { p.hasPrefix($0 + "/") } }
                        .filter { p in !all.contains { q in q != p && p.hasPrefix(q + "/") } }   // a pick inside a picked folder is covered
@@ -312,13 +1258,27 @@ enum Engine {
         func handle(_ url: URL, _ size: Int64) {
             if let ext = c.extensions, !ext.contains(url.pathExtension.lowercased()) { return }
             if Keep.isKept(url.path, kept) { return }
-            if !delete { cnt.files += 1; cnt.bytes += size; return }
+            if !delete { cnt.files += 1; cnt.put(url.path, size); return }
             var ok = true
             do {
                 if trashIt { try fm.trashItem(at: url, resultingItemURL: nil) } else { try fm.removeItem(at: url) }
             } catch { ok = false }
             if ok { cnt.files += 1; touched.insert(url.deletingLastPathComponent().path); if trashIt { cnt.trashedBytes += size } else { cnt.bytes += size } } else { cnt.skipped += 1 }
             cnt.onItem?(url.path, size, ok, trashIt)
+        }
+        if c.byChat {   // piles and chats: only what's older than the age, whatever is picked
+            let cutoff = Date().addingTimeInterval(-Double(c.ageMinutes) * 60)
+            for root in roots {
+                if cnt.cancel { return }
+                let dir = URL(fileURLWithPath: root)
+                walk(dir, exclude: c.exclude, kept: kept, cnt: cnt) { u, s, d in
+                    if !Chats.picked(Paths.plain(u.path), all) || Chats.isNameOfLiveChat(u.path) { return }
+                    if d >= cutoff { if delete { cnt.skipped += 1 }; return }
+                    handle(u, s)
+                }
+                if delete { removeEmptyDirs(dir, keepRoot: true, exclude: c.exclude, kept: kept, cutoff: .distantPast, touched: touched) }   // only folders this clean emptied
+            }
+            return
         }
         let vk: [URLResourceKey] = keys + [.volumeIdentifierKey]
         for p in picks {
@@ -343,13 +1303,16 @@ enum Engine {
 
     // Can a folder from the Storage map be added to the cleanup list? nil = yes, otherwise the reason.
     static func canAdd(_ path: String, existing: Bool = false) -> String? {
-        let p = (path as NSString).standardizingPath
+        let p = Paths.plain((path as NSString).standardizingPath)
         if p == "/" { return "a whole disk" }
         // only inside your home folder, and never apps' settings in ~/Library (their caches and logs are fine)
         if !p.hasPrefix(home.path + "/") { return "outside your home folder" }
         // AI tools' and editors' own folders hold settings, sign-in tokens and memory; their caches and old chats are items
         for t in [".claude", ".codex", ".gemini", ".cursor", ".vscode", ".config", ".copilot", ".continue", ".aider"] where p == u(t).path || p.hasPrefix(u(t).path + "/") {
             return "it holds an app's settings and sign-ins"
+        }
+        for t in ["CLAUDE", "CODEX", "HF"] {   // wherever you moved them
+            if let d = Moved.of(t), Paths.under(p, d) || Paths.under(d, p) { return "it holds an app's settings and sign-ins" }
         }
         let lib = u("Library").path
         if p.hasPrefix(lib + "/"), !["Caches", "Logs", "Developer"].contains(where: { p == lib + "/" + $0 || p.hasPrefix(lib + "/" + $0 + "/") }) {
@@ -459,6 +1422,7 @@ struct ItemDef: Decodable {
     let id: String, name: String, level: String
     let kind: String?, age: String?, paths: [String]?, exclude: [String]?, extensions: [String]?, topLevelOnly: Bool?
     let short: String?, what: String?, deletes: String?, safe: String?, after: String?
+    let plain: String?, keep: String?, used: String?, view: String?, ownFilesStay: Bool?, titles: [String]?, names: [String: String]?
 }
 
 enum Cleaners {
@@ -483,8 +1447,14 @@ enum Cleaners {
         var p = pattern
         if p.hasPrefix("~/") { p = Engine.home.path + p.dropFirst(1) }
         if p.hasPrefix("$TMPDIR") {
-            var t = Engine.fm.temporaryDirectory.path; while t.hasSuffix("/") { t.removeLast() }
+            var t = TestHome.dir.map { $0 + "/tmp" } ?? Engine.fm.temporaryDirectory.path; while t.hasSuffix("/") { t.removeLast() }
             p = t + p.dropFirst("$TMPDIR".count)
+        }
+        if p.hasPrefix("$MOVED_") {   // $MOVED_HF/hub: where you moved an AI tool's folder, if you did
+            let rest: String = String(p.dropFirst(7))
+            let what: String = rest.components(separatedBy: "/")[0]
+            guard let dir = Moved.of(what) else { return [] }
+            p = dir + String(rest.dropFirst(what.count))
         }
         guard p.hasPrefix("/") else { return [] }   // an unknown variable: never guess
         if !p.contains("*") && !p.contains("?") { return [URL(fileURLWithPath: p)] }
@@ -580,7 +1550,7 @@ enum Theme {
     static func tierExplain(_ l: Level) -> String {
         l == .safe ? "Caches, temp files and leftovers that apps and macOS rebuild or no longer need. Your files, logins and passwords aren't touched."
         : l == .review ? "Things that download again when they're needed, or history you might still want."
-        : "Old AI agent chats and workspaces, old installers in Downloads, and folders you added. Nothing here is ticked for you."
+        : "Old AI chats and the files they made, old installers in Downloads, and folders you added. Nothing here is ticked for you."
     }
     // the last two words held together, so a wrapped line never ends with one word on its own
     static func keepLastTwo(_ s: String) -> String {
@@ -857,7 +1827,11 @@ struct Chevron: View {
 final class AppState: ObservableObject {
     @Published var cats: [Cat] = Engine.build()
     @Published var tier: Level = .safe
-    @Published var openID: String?
+    @Published var openID: String? { didSet { if openID != oldValue { notesOpen = false; ageOpen = false } } }
+    @Published var notesOpen = false           // the open item's full notes, in its panel
+    @Published var ageOpen = false             // its age controls
+    @Published var drives: [DriveInfo] = []    // empty until they've been read
+    private var testApplied = false
     @Published var scanning = 0
     var lastScanTick = Date()   // the scan started or an item finished; a long pause means macOS is asking for access
     @Published var disk = Engine.disk()
@@ -898,6 +1872,66 @@ final class AppState: ObservableObject {
     var selectedBytes: Int64 { cats.filter { $0.included }.reduce(0) { $0 + $1.cleanBytes } }
     var notTicked: Int64 { cats.filter { !$0.included && !$0.isSafe && $0.kind != .trash }.reduce(0) { $0 + $1.bytes } }
 
+    init() {
+        let c = NSWorkspace.shared.notificationCenter   // a disk plugged in or taken out
+        for n in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification] {
+            c.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in self?.loadDrives() }
+        }
+    }
+
+    func loadDrives() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            var all: [DriveInfo] = DriveInfo.all()
+            if let n = TestRun.number("--disks") {   // test hook: made-up extra disks
+                let gb: Int64 = 1_073_741_824
+                let names: [String] = ["Projects", "Backup", "Photos", "Archive", "Games", "Media", "Old Mac", "Spare"]
+                all = Array(all.prefix(1))
+                for i in 0..<max(0, min(n - 1, names.count)) {
+                    all.append(DriveInfo(id: Int32(1001 + i), name: names[i], free: Int64(153 - 14 * i) * gb, total: Int64(931 - 90 * i) * gb, removable: false))
+                }
+            }
+            let ready = all
+            DispatchQueue.main.async { self.drives = ready }
+        }
+    }
+    var diskLines: [DiskLine] {
+        let own = DriveInfo(id: Disks.system, name: diskOwnName, free: disk.free, total: disk.total, removable: false)
+        return DiskLine.arrange([own] + drives.filter { $0.id != Disks.system }, cats, busy: scanning > 0 || cleanRunning)
+    }
+    private let diskOwnName = Engine.diskName()
+
+    // ticked items that aren't plain caches, biggest first
+    var risks: [Cat] {
+        cats.filter { $0.included && !$0.isSafe && ($0.bytes > 0 || $0.files > 0) }.sorted { $0.cleanBytes > $1.cleanBytes }
+    }
+    static func riskText(_ risks: [Cat]) -> String {
+        guard let first = risks.first else { return "" }
+        var s: String = "Includes " + (first.kind == .trash ? "your " : "") + first.shortName
+        if first.cleanBytes > 0 { s += ", " + Engine.fmt(first.cleanBytes) }
+        if risks.count > 1 { s += ", and \(risks.count - 1) more to check" }
+        return s
+    }
+    func reveal(_ c: Cat) { tier = c.level; openID = c.id }
+
+    // You confirmed: what's kept now stays kept for that whole clean.
+    static func freeze(_ sel: [Cat]) -> [Cat] {
+        let kept: [String] = Keep.all + Custom.skip
+        return sel.map { (c: Cat) -> Cat in var s = c; s.keptThen = kept; return s }
+    }
+
+    // test hook, once the first scan is done: --tick <ids>, --open <id or risk>, --part about|age
+    private func applyTest() {
+        if testApplied || !TestRun.has("--test-run") { return }
+        testApplied = true
+        for id in TestRun.value("--tick")?.components(separatedBy: ",") ?? [] { toggle(id) }
+        if let what = TestRun.value("--open") {
+            let c: Cat? = what == "risk" ? risks.first : cats.first { $0.id == what }
+            if let found = c { reveal(found) }
+        }
+        let part: String? = TestRun.value("--part")
+        notesOpen = part == "about"; ageOpen = part == "age"
+    }
+
     func setTheme(_ mode: String) {
         theme = mode
         UserDefaults.standard.set(mode, forKey: ThemeMode.key)
@@ -911,7 +1945,7 @@ final class AppState: ObservableObject {
             .sorted { ($0.kind == .trash ? 0 : 1) < ($1.kind == .trash ? 0 : 1) }
             .map { (c: Cat) -> Cat in
                 var s = c
-                if c.partial { s.bytes = c.pickBytes; s.files = c.pickFiles; s.name = c.name + " (your picks)" }
+                if c.partial { s.bytes = c.pickBytes; s.files = c.pickFiles; s.name = c.byChat ? Chats.pickName(c) : c.name + " (your picks)" }
                 return s
             }
     }
@@ -946,6 +1980,7 @@ final class AppState: ObservableObject {
     }
 
     func save(_ c: Cat) {
+        if TestHome.dir != nil { return }
         let d = UserDefaults.standard
         d.set(c.checked, forKey: "v4.checked.\(c.id)")
         d.set(c.ageMinutes, forKey: "v4.age.\(c.id)")
@@ -971,21 +2006,26 @@ final class AppState: ObservableObject {
                 Engine.process(snapshot, delete: false, toTrash: false, cnt: cnt)
                 // with files picked by hand: also what those come to
                 var picked: (files: Int64, bytes: Int64) = (0, -1)
+                var pickedOn: [Int32: Int64] = [:]
                 if snapshot.partial {
                     let pc = Counter()
                     Engine.processPicks(snapshot, delete: false, toTrash: false, cnt: pc)
-                    picked = (pc.files, pc.bytes)
+                    picked = (pc.files, pc.bytes); pickedOn = pc.on
                 }
-                let pickedNow = picked
+                let pickedNow = picked, pickedOnNow = pickedOn
+                var on: [Int32: Int64] = cnt.on
+                if snapshot.kind == .trash, TestRun.number("--disks") != nil { on = [1001: cnt.bytes] }   // test hook
+                let onNow = on
                 DispatchQueue.main.async {
                     if self.scanGen[snapshot.id] == gen, let j = self.cats.firstIndex(where: { $0.id == snapshot.id }) {
                         self.cats[j].files = cnt.files; self.cats[j].bytes = cnt.bytes; self.cats[j].scanned = true
                         self.cats[j].pickFiles = pickedNow.files; self.cats[j].pickBytes = pickedNow.bytes
+                        self.cats[j].on = onNow; self.cats[j].pickOn = pickedOnNow; self.cats[j].denied = cnt.denied
                     }
                     self.scanning -= 1
                     self.lastScanTick = Date()
-                    self.status = self.scanning > 0 ? "Scanning \(snapshot.name)…" : (self.freedAll.0 == 0 ? "Quick clean is ticked for you: press Clean, check the list, and it's done." : "Scan done. Click a row to see what it is. Tick the box to include it.")
-                    if self.scanning == 0 { self.disk = Engine.disk(); self.freedAll = Engine.freedAllTime() }
+                    self.status = self.scanning > 0 ? "Scanning \(snapshot.name)…" : (self.freedAll.0 == 0 ? "Quick clean is ticked for you: press Clean, check the list, and it's done." : "Scan done. Click a row to see what it is. Nothing is deleted until you press Clean.")
+                    if self.scanning == 0 { self.disk = Engine.disk(); self.freedAll = Engine.freedAllTime(); self.loadDrives(); self.applyTest() }
                 }
             }
         }
@@ -1011,7 +2051,7 @@ final class AppState: ObservableObject {
     func clean(toTrash: Bool, sel: [Cat]) {
         // sel: the frozen copies the confirm sheet showed (cleanSelection); the Trash item always runs first, so files
         // moved to the Trash in this clean are never emptied by it
-        guard !sel.isEmpty else { return }
+        guard !sel.isEmpty, TestHome.dir == nil else { return }
         let cleanedIDs = Set(sel.map { $0.id })
         expected = max(1, sel.reduce(0) { $0 + $1.bytes })
         freed = 0; trashed = 0; cleanedFiles = 0; skipped = 0; log = []
@@ -1363,6 +2403,8 @@ struct SpaceHunterApp: App {
             let ok = Updater.verify(d, s, key: key)
             print(ok ? "SIGNATURE OK" : "SIGNATURE BAD"); exit(ok ? 0 : 1)
         }
+        if a.contains("--test-logic") { exit(LogicTest.run()) }   // test hook: the cleaning rules, on throwaway files
+        if a.contains("--test-run") && a.contains("--example") { TestRun.example() }   // test hook: a made-up home folder
         Fonts.register()
     }
     var body: some Scene {
@@ -1528,7 +2570,7 @@ struct MainView: View {
         .ignoresSafeArea(.container, edges: .top)
         .onAppear {
             ThemeMode.apply(state.theme)
-            state.scan()
+            state.scan(); state.loadDrives()
             Updater.check { r in
                 DispatchQueue.main.async {
                     // an update wins over the public-totals question (which may be asked again on a later scan)
@@ -1674,116 +2716,207 @@ struct TopIcon: View {
     }
 }
 
+// The display: how much there is to free, then one line for each disk.
 struct DisplayView: View {
     @EnvironmentObject var state: AppState
     @Environment(\.colorScheme) var scheme
     var body: some View {
-        let p = Engine.parts(state.selectedBytes)
+        let lines: [DiskLine] = state.diskLines
+        let busy: Bool = state.scanning > 0
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Space to free up")
-                        .font(Theme.semi(13)).foregroundColor(Color(hex: 0xB4B1AA))
-                    HStack(alignment: .center, spacing: 16) {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(p.0).font(Theme.display(76)).padding(.leading, -7)   // the glyph side bearing: the digit lines up with the label and bar
-                            Text(p.1).font(Theme.display(28))
-                        }.foregroundColor(Theme.orange)
-                        // beside the number: the same two lines as the "all safe to clean" text that replaces it, starting
-                        // on the same edge: what's happening, then a text-sized ring with how far it has got (nothing
-                        // moves when it ends)
-                        if state.scanning > 0 {
-                            let done = state.cats.filter { $0.scanned }.count
-                            let all = state.cats.count
-                            // macOS holds the scan while it asks for access to Desktop, Documents or Downloads: say so
-                            Ticker(every: 1) { now in
-                                let stalled = now.timeIntervalSince(state.lastScanTick) > 4
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(stalled ? "waiting for macOS" : "measuring every item").font(Theme.semi(13)).foregroundColor(Theme.screenInk)
-                                    HStack(spacing: 5) {
-                                        SpinRing(width: 2).frame(width: 12, height: 12)
-                                        if stalled {
-                                            Text("If it asks to access your folders, click Allow.").font(Theme.semi(13)).foregroundColor(Theme.screenMuted)
-                                        } else if all > 0 {
-                                            Text("\(done) of \(all) items").font(Theme.semi(13)).foregroundColor(Theme.screenMuted)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        // beside the number: what kind of space it is, and what else is there if you look
-                        if state.scanning == 0 && state.selectedBytes > 0 {
-                            let onlySafe = !state.cats.contains { $0.included && !$0.isSafe && ($0.bytes > 0 || $0.files > 0) }
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(onlySafe ? (state.freedAll.0 == 0 ? "all safe to clean  ·  press Clean to start" : "all safe to clean") : "includes items to check first")
-                                    .font(Theme.semi(13)).foregroundColor(Theme.screenInk)
-                                if state.notTicked > 0 {
-                                    Text("+ \(Engine.fmt(state.notTicked)) more you can check yourself").font(Theme.semi(13)).foregroundColor(Theme.screenMuted)
-                                }
-                            }
-                        }
-                    }
+            DisplayTop(many: lines.count > 1)
+            if lines.count > 1 {
+                DiskTable(lines: lines, busy: busy).padding(.top, 8)
+            } else if let l = lines.first {
+                DiskSingle(line: l, busy: busy).padding(.top, 6)
+                HStack(spacing: 22) {
+                    DisplayLegend()
+                    Spacer()
+                    FreedSoFar()
                 }
-                Spacer()
-                VStack(alignment: .trailing, spacing: 6) {
-                    Text("Disk").font(Theme.semi(13)).foregroundColor(Color(hex: 0xB4B1AA))
-                    Text("\(Engine.fmt(state.disk.free)) free of \(Engine.fmt(state.disk.total))").font(Theme.sans(14)).foregroundColor(Color(hex: 0xB4B1AA))
-                    if state.freedAll.0 > 0 {
-                        Text("Freed so far: \(Engine.fmt(state.freedAll.0)) in \(state.freedAll.1) clean" + (state.freedAll.1 == 1 ? "" : "s"))
-                            .font(Theme.sans(12)).foregroundColor(Theme.screenMuted)
-                    }
-                }
+                .padding(.top, 12)
             }
-            DiskBar(total: state.disk.total, free: state.disk.free, selected: state.selectedBytes, notTicked: state.notTicked)
-                .frame(height: 16).padding(.top, 16)
-            HStack(spacing: 22) {
-                legend(AnyView(Rectangle().fill(Theme.orange)), "Ticked: \(Engine.fmt(state.selectedBytes))", Theme.screenInk)
-                legend(AnyView(Hatch()), "Not ticked: \(Engine.fmt(state.notTicked))", Theme.screenInk)
-                legend(AnyView(Rectangle().fill(Theme.used)), "Used", Theme.screenMuted)
-                legend(AnyView(Rectangle().fill(Theme.track).overlay(Rectangle().stroke(Theme.screenMuted, lineWidth: 1))), "Free", Theme.screenMuted)
-            }
-            .padding(.top, 12)
         }
         .padding(.horizontal, 22).padding(.vertical, 18)
         .background(RoundedRectangle(cornerRadius: 7).fill(Theme.screen))
         // in dark, a 1 pt bezel keeps the display apart from the chassis
         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(scheme == .dark ? Color(hex: 0x4A4640) : Color.clear, lineWidth: 1))
     }
+}
 
-    func legend(_ swatch: AnyView, _ text: String, _ ink: Color) -> some View {
-        HStack(spacing: 7) {
-            swatch.frame(width: 13, height: 13)
-            Text(text).font(Theme.semi(13)).foregroundColor(ink)
+struct DisplayTop: View {
+    @EnvironmentObject var state: AppState
+    let many: Bool
+    var body: some View {
+        let p = Engine.parts(state.selectedBytes)
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(many ? "Space to free up, all disks" : "Space to free up")
+                    .font(Theme.semi(13)).foregroundColor(Color(hex: 0xB4B1AA))
+                HStack(alignment: .center, spacing: 16) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(p.0).font(Theme.display(76)).padding(.leading, -7)   // the glyph side bearing: the digit lines up with the label and bar
+                        Text(p.1).font(Theme.display(28))
+                    }.foregroundColor(Theme.orange)
+                    // two lines beside the number, on the same edge while scanning and after, so nothing moves
+                    if state.scanning > 0 { ScanNote() } else if state.selectedBytes > 0 { FoundNote() }
+                }
+            }
+            Spacer(minLength: 16)
+            if many {
+                VStack(alignment: .trailing, spacing: 30) {
+                    FreedSoFar()
+                    HStack(spacing: 22) { DisplayLegend() }
+                }
+            }
         }
     }
 }
 
-// The disk as one bar: used | ticked (orange, with a caret) | not ticked (hatched) | free.
+// What's happening, then a text-sized ring with how far it has got.
+struct ScanNote: View {
+    @EnvironmentObject var state: AppState
+    var body: some View {
+        let done: Int = state.cats.filter { $0.scanned }.count
+        let all: Int = state.cats.count
+        // macOS holds the scan while it asks for access to Desktop, Documents or Downloads: say so
+        Ticker(every: 1) { now in
+            let stalled = now.timeIntervalSince(state.lastScanTick) > 4
+            VStack(alignment: .leading, spacing: 4) {
+                Text(stalled ? "waiting for macOS" : "measuring every item").font(Theme.semi(13)).foregroundColor(Theme.screenInk)
+                HStack(spacing: 5) {
+                    SpinRing(width: 2).frame(width: 12, height: 12)
+                    if stalled {
+                        Text("If it asks to access your folders, click Allow.").font(Theme.semi(13)).foregroundColor(Theme.screenMuted)
+                    } else if all > 0 {
+                        Text("\(done) of \(all) items").font(Theme.semi(13)).foregroundColor(Theme.screenMuted)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// What kind of space it is, and what else is there if you look. An item to check first is a link to its row.
+struct FoundNote: View {
+    @EnvironmentObject var state: AppState
+    var body: some View {
+        let risks: [Cat] = state.risks
+        VStack(alignment: .leading, spacing: 4) {
+            if let first = risks.first {
+                Button { state.reveal(first) } label: { Text(AppState.riskText(risks)).underline().lineLimit(1) }
+                    .buttonStyle(.plain).font(Theme.semi(13)).foregroundColor(Theme.screenInk)
+            } else {
+                Text(state.freedAll.0 == 0 ? "all safe to clean  ·  press Clean to start" : "all safe to clean")
+                    .font(Theme.semi(13)).foregroundColor(Theme.screenInk)
+            }
+            if state.notTicked > 0 {
+                Text("+ \(Engine.fmt(state.notTicked)) more you can check yourself").font(Theme.semi(13)).foregroundColor(Theme.screenMuted)
+            }
+        }
+    }
+}
+
+struct FreedSoFar: View {
+    @EnvironmentObject var state: AppState
+    var body: some View {
+        Text(state.freedAll.0 > 0 ? "You've freed \(Engine.fmt(state.freedAll.0)) so far" : " ")
+            .font(Theme.semi(13)).foregroundColor(Theme.screenMuted).lineLimit(1)
+    }
+}
+
+struct DisplayLegend: View {
+    var body: some View {
+        Group {
+            HStack(spacing: 7) {
+                Rectangle().fill(Theme.orange).frame(width: 13, height: 13)
+                Text("Ticked").font(Theme.semi(13)).foregroundColor(Theme.screenInk)
+            }
+            HStack(spacing: 7) {
+                Hatch().frame(width: 13, height: 13)
+                Text("Not ticked").font(Theme.semi(13)).foregroundColor(Theme.screenInk)
+            }
+        }
+        .fixedSize()
+    }
+}
+
+struct DiskSingle: View {
+    let line: DiskLine
+    let busy: Bool
+    var body: some View {
+        let known: Bool = !line.name.isEmpty && line.name != "this Mac"
+        let name: String = (known ? "Disk " + line.name : "This Mac") + ", " + Engine.fmt(line.total)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 16) {
+                Text(name).font(Theme.semi(13)).foregroundColor(Color(hex: 0xB4B1AA)).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 8)
+                Text(line.says(scanning: busy)).font(Theme.semi(14)).foregroundColor(Theme.screenInk).lineLimit(1).fixedSize()
+            }
+            DiskBar(line: line).frame(height: 16)
+        }
+    }
+}
+
+// Several disks: name, size, bar and words in columns.
+struct DiskTable: View {
+    let lines: [DiskLine]
+    let busy: Bool
+    static let font = "SchibstedGrotesk-SemiBold"
+    static func name(_ l: DiskLine) -> String { l.more > 0 ? "\(l.more) more disk" + (l.more == 1 ? "" : "s") : l.name }
+    static func size(_ l: DiskLine) -> String { l.total > 0 ? Engine.fmt(l.total) : "" }
+    static func widest(_ all: [String], most: CGFloat) -> CGFloat {
+        let w: CGFloat = all.map { TextSize.width($0, font, 13) }.max() ?? 0
+        return min(most, w + 2)
+    }
+    var body: some View {
+        let nameW: CGFloat = DiskTable.widest(lines.map { DiskTable.name($0) }, most: 170)
+        let sizeW: CGFloat = DiskTable.widest(lines.map { DiskTable.size($0) }, most: 90)
+        let saysW: CGFloat = DiskTable.widest(lines.map { $0.says(scanning: busy) }, most: 360)
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(lines) { l in
+                DiskRow(line: l, says: l.says(scanning: busy), nameW: nameW, sizeW: sizeW, saysW: saysW)
+            }
+        }
+    }
+}
+
+struct DiskRow: View {
+    let line: DiskLine
+    let says: String
+    let nameW: CGFloat
+    let sizeW: CGFloat
+    let saysW: CGFloat
+    var body: some View {
+        let found: Bool = line.ticked + line.unticked > 0
+        HStack(spacing: 14) {
+            Text(DiskTable.name(line)).foregroundColor(Theme.screenInk).truncationMode(.middle).frame(width: nameW, alignment: .leading)
+            Text(DiskTable.size(line)).foregroundColor(Theme.screenMuted).frame(width: sizeW, alignment: .leading)
+            if line.total > 0 { DiskBar(line: line).frame(height: 13) } else { Spacer(minLength: 0) }
+            Text(says).foregroundColor(found ? Theme.screenInk : Theme.screenMuted).frame(width: saysW, alignment: .trailing)
+        }
+        .font(Theme.semi(13)).lineLimit(1)
+        .frame(height: 23)
+    }
+}
+
+// A disk as one bar: used | ticked (orange) | not ticked (hatched) | free, with a thin dark gap around the coloured parts.
 struct DiskBar: View {
-    let total: Int64, free: Int64, selected: Int64, notTicked: Int64
+    let line: DiskLine
     var body: some View {
         GeometryReader { g in
-            let w = g.size.width
-            let t = Double(max(total, 1))
-            let used = Double(total - free) / t
-            let sel = min(used, Double(selected) / t)
-            let rev = min(used - sel, Double(notTicked) / t)
-            let wSel: CGFloat = sel > 0 ? max(4, w * CGFloat(sel)) : 0
-            let wRev: CGFloat = rev > 0 ? max(4, w * CGFloat(rev)) : 0
-            let wRest: CGFloat = max(0, w * CGFloat(used) - wSel - wRev)
-            ZStack(alignment: .topLeading) {
-                HStack(spacing: 0) {
-                    Rectangle().fill(Theme.used).frame(width: wRest)
-                    Rectangle().fill(Theme.orange).frame(width: wSel)
-                    Hatch().frame(width: wRev)
-                    Rectangle().fill(Theme.track)
+            let p = line.parts(g.size.width)
+            HStack(spacing: 0) {
+                Rectangle().fill(Theme.used).frame(width: p.used)
+                if p.ticked > 0 {
+                    Rectangle().fill(Theme.screen).frame(width: 2)
+                    Rectangle().fill(Theme.orange).frame(width: p.ticked)
                 }
-                if sel > 0 {
-                    Path { p in
-                        p.move(to: CGPoint(x: -6, y: -11)); p.addLine(to: CGPoint(x: 6, y: -11)); p.addLine(to: CGPoint(x: 0, y: -3)); p.closeSubpath()
-                    }
-                    .fill(Theme.orange).offset(x: wRest + wSel / 2)
+                if p.unticked > 0 {
+                    Rectangle().fill(Theme.screen).frame(width: 2)
+                    Hatch().frame(width: p.unticked)
                 }
+                Rectangle().fill(Theme.track)
             }
         }
     }
@@ -1922,34 +3055,44 @@ struct SectionBox: View {
     }
 }
 
+// The list's heading: the section, Tick all and Untick all, what's in it, and the one thing to do.
+struct ListTop: View {
+    let tier: Level
+    let setAll: (Bool) -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(Theme.tierName(tier).uppercased()).font(Theme.bold(13)).foregroundColor(Theme.ink)
+                Spacer()
+                Button("Tick all") { setAll(true) }.buttonStyle(.plain).font(Theme.semi(12))
+                Button("Untick all") { setAll(false) }.buttonStyle(.plain).font(Theme.semi(12)).padding(.leading, 14)
+            }
+            .padding(.horizontal, 18).padding(.top, 12)
+            // what this section is, in one plain line
+            Text(Theme.keepLastTwo(Theme.tierExplain(tier))).font(Theme.sans(12)).foregroundColor(Theme.muted)
+                .frame(maxWidth: 820, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 18).padding(.top, 8)
+            // the call to action: its own line, an orange bar and orange-deep words
+            HStack(alignment: .center, spacing: 7) {
+                Rectangle().fill(Theme.orange).frame(width: 3, height: 17)
+                Text(Theme.tierCta(tier)).font(Theme.semi(13)).foregroundColor(Theme.orangeDeep).lineLimit(1)
+            }
+            .padding(.horizontal, 18).padding(.vertical, 8)
+            Rectangle().fill(Theme.line).frame(height: 1).padding(.horizontal, 18)
+        }
+    }
+}
+
 struct CategoryList: View {
     @EnvironmentObject var state: AppState
     var body: some View {
         let idx = state.cats.indices.filter { state.cats[$0].level == state.tier }
         let full = idx.filter { !isEmpty(state.cats[$0]) }.sorted { state.cats[$0].bytes > state.cats[$1].bytes }
         let empty = idx.filter { isEmpty(state.cats[$0]) }
+        ScrollViewReader { scroller in
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack {
-                        Text(Theme.tierName(state.tier).uppercased()).font(Theme.bold(13)).foregroundColor(Theme.ink)
-                        Spacer()
-                        Button("Tick all") { setAll(true, idx) }.buttonStyle(.plain).font(Theme.semi(12))
-                        Button("Untick all") { setAll(false, idx) }.buttonStyle(.plain).font(Theme.semi(12)).padding(.leading, 14)
-                    }
-                    .padding(.horizontal, 18).padding(.top, 12)
-                    // what this section is, in one plain line
-                    Text(Theme.keepLastTwo(Theme.tierExplain(state.tier))).font(Theme.sans(12)).foregroundColor(Theme.muted)
-                        .frame(maxWidth: 820, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 18).padding(.top, 8)
-                    // the call to action: its own line, an orange bar and orange-deep words
-                    HStack(alignment: .center, spacing: 7) {
-                        Rectangle().fill(Theme.orange).frame(width: 3, height: 17)
-                        Text(Theme.tierCta(state.tier)).font(Theme.semi(13)).foregroundColor(Theme.orangeDeep).lineLimit(1)
-                    }
-                    .padding(.horizontal, 18).padding(.vertical, 8)
-                    Rectangle().fill(Theme.line).frame(height: 1).padding(.horizontal, 18)
-                }
+                ListTop(tier: state.tier) { on in setAll(on, idx) }
                 .guidePart(12)
                 ForEach(full, id: \.self) { i in Row(index: i, compact: false) }
                 if !empty.isEmpty {
@@ -1960,11 +3103,17 @@ struct CategoryList: View {
             }
             .padding(.bottom, 12)
         }
+        // the opened row in view, also when a link at the top opened it
+        .onChange(of: state.openID) { id in
+            guard let i = state.cats.firstIndex(where: { $0.id == id }) else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { withAnimation(.easeOut(duration: 0.2)) { scroller.scrollTo(i) } }
+        }
+        }
         .background(Theme.chassis)
         .guidePart(11)
     }
 
-    func isEmpty(_ c: Cat) -> Bool { c.refused == nil && c.scanned && c.bytes == 0 && c.files == 0 }
+    func isEmpty(_ c: Cat) -> Bool { c.refused == nil && c.scanned && c.bytes == 0 && c.files == 0 && !c.denied }
     func setAll(_ on: Bool, _ idx: [Int]) {
         for i in idx where !isEmpty(state.cats[i]) {
             state.cats[i].checked = on
@@ -1981,50 +3130,22 @@ struct Row: View {
     @State private var hovering = false
     var body: some View {
         let c = state.cats[index]
-        let empty = c.refused != nil || (c.scanned && c.bytes == 0 && c.files == 0)
+        let empty = c.refused != nil || (c.scanned && c.bytes == 0 && c.files == 0 && !c.denied)
         let isOpen = state.openID == c.id
-        let ageNow: String = c.ageMinutes > 0 ? "  ·  older than " + Engine.fmtAge(c.ageMinutes) : "  ·  everything"
-        let age: String = c.ageChoice ? ageNow : (c.kind == .contents || c.kind == .subfolders) ? "  ·  all of it" : ""
-        // picked by hand: the item's short text, then a chip "25 of 312 files  ·  1.2 GB of 4.8 GB"
-        let pickFilesText: String = c.pickFiles <= c.files ? "\(c.pickFiles) of \(c.files) files"
-            : "\(c.pickFiles) file" + (c.pickFiles == 1 ? "" : "s")
-        let pickSizeText: String = c.pickBytes <= c.bytes ? Engine.fmt(c.pickBytes) + " of " + Engine.fmt(c.bytes) : Engine.fmt(c.pickBytes)
-        let chip: String = c.pickBytes < 0 ? "measuring your picks…" : pickFilesText + "  ·  " + pickSizeText
-        let pickSize: String = c.pickBytes < 0 ? "…" : Engine.fmt(c.pickBytes)
-        let size: String = !c.scanned ? "…" : c.partial ? pickSize : Engine.fmt(c.bytes)
-        let fileCount: String = "\(c.files) file" + (c.files == 1 ? "" : "s")
-        let files: String = !c.scanned ? "" : c.partial ? "picked" : fileCount
-        HStack(alignment: .center, spacing: 14) {
-            // an item with files picked by hand draws as ticked
-            Check(on: c.checked || c.partial, empty: empty)
+        let small = compact && !isOpen
+        let height: CGFloat? = isOpen ? nil : small ? 40 : 56
+        HStack(alignment: isOpen ? .top : .center, spacing: 14) {
+            // some files in it picked by hand: a dash, as on the tabs
+            Check(on: c.checked, empty: empty, partial: c.partial)
                 .contentShape(Rectangle())
                 .onTapGesture { if !empty { state.toggle(c.id) } }
-            VStack(alignment: .leading, spacing: 3) {
-                Text(c.name).font(isOpen ? Theme.bold(14) : Theme.semi(14)).foregroundColor(compact ? Theme.soft : Theme.ink).lineLimit(1)
-                if !compact {
-                    if c.partial {
-                        // the chip keeps its full width; the short text gives way
-                        HStack(spacing: 8) {
-                            Text(c.short).font(Theme.sans(11.5)).foregroundColor(Theme.soft).lineLimit(1)
-                            Text(chip).font(Theme.semi(11)).foregroundColor(Theme.screenInk).lineLimit(1)
-                                .padding(.horizontal, 6).padding(.vertical, 1)
-                                .background(RoundedRectangle(cornerRadius: 3).fill(Theme.screen))
-                                .fixedSize()
-                                .layoutPriority(1)
-                        }
-                    } else {
-                        Text(c.short + age).font(Theme.sans(11.5)).foregroundColor(Theme.soft).lineLimit(1)
-                    }
-                }
-            }
-            Spacer(minLength: 12)
-            VStack(alignment: .trailing, spacing: 3) {
-                Text(size).font(Theme.semi(14)).foregroundColor(empty ? Theme.soft : Theme.ink)
-                if !compact { Text(files).font(Theme.sans(11)).foregroundColor(Theme.soft) }
-            }
+                .padding(.top, isOpen ? 10 : 0)
+            if isOpen { RowOpen(c: c) } else { RowClosed(c: c, small: small, empty: empty) }
             Chevron(color: isOpen || hovering ? Theme.ink : Theme.soft)
+                .padding(.top, isOpen ? 12 : 0)
         }
-        .padding(.horizontal, 18).frame(height: compact ? 40 : 56)
+        .padding(.vertical, isOpen ? 9 : 0)
+        .padding(.horizontal, 18).frame(height: height)
         .background(isOpen ? Theme.selected : (hovering ? Theme.hover : Color.clear))
         .overlay(Rectangle().fill(isOpen ? Theme.ink : Color.clear).frame(width: 3), alignment: .leading)   // its panel is the one showing
         .overlay(Rectangle().fill(Theme.line).frame(height: 1).padding(.horizontal, 18), alignment: .bottom)
@@ -2032,71 +3153,169 @@ struct Row: View {
         .onHover { hovering = $0 }
         .onTapGesture { state.openID = isOpen ? nil : c.id }
     }
+
+    static func size(_ c: Cat) -> String {
+        if !c.scanned { return "…" }
+        if c.denied { return "unknown" }
+        if c.partial { return c.pickBytes < 0 ? "…" : Engine.fmt(c.pickBytes) }
+        return Engine.fmt(c.bytes)
+    }
+    static func files(_ c: Cat) -> String {
+        if !c.scanned || c.denied { return "" }
+        return c.partial ? "ticked" : "\(c.files) file" + (c.files == 1 ? "" : "s")
+    }
+    static func about(_ c: Cat) -> String {
+        var age = ""
+        if c.ageChoice { age = c.ageMinutes > 0 ? "  ·  older than " + Engine.fmtAge(c.ageMinutes) : "  ·  everything" }
+        else if c.kind == .contents || c.kind == .subfolders { age = "  ·  all of it" }
+        return c.short + age
+    }
 }
 
+struct RowClosed: View {
+    let c: Cat
+    let small: Bool
+    let empty: Bool
+    var body: some View {
+        HStack(alignment: .center, spacing: 14) {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(c.name).font(Theme.semi(14)).foregroundColor(small ? Theme.soft : Theme.ink).lineLimit(1)
+            if !small && c.partial {
+                // the chip keeps its full width; the short text gives way
+                HStack(spacing: 8) {
+                    Text(c.byChat ? Chats.pickShort(c) : c.short).font(Theme.sans(11.5)).foregroundColor(Theme.soft).lineLimit(1)
+                    PickChip(c: c).layoutPriority(1)
+                }
+            } else if !small {
+                Text(Row.about(c)).font(Theme.sans(11.5)).foregroundColor(Theme.soft).lineLimit(1)
+            }
+        }
+        Spacer(minLength: 12)
+        VStack(alignment: .trailing, spacing: 3) {
+            Text(Row.size(c)).font(Theme.semi(14)).foregroundColor(empty ? Theme.soft : Theme.ink)
+            if !small { Text(Row.files(c)).font(Theme.sans(11)).foregroundColor(Theme.soft) }
+        }
+        }
+    }
+}
+
+// The open row says what the item is and whether you'd miss it; its panel holds only the files.
+struct RowOpen: View {
+    @EnvironmentObject var state: AppState
+    let c: Cat
+    var body: some View {
+        let plain: String = c.plainLine
+        let keep: String = c.keepLine
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(c.name).font(Theme.bold(14)).foregroundColor(Theme.ink).lineLimit(1)
+                Spacer(minLength: 0)
+                Text(Row.size(c)).font(Theme.semi(14)).foregroundColor(Theme.ink)
+            }
+            HStack(alignment: .bottom, spacing: 24) {
+                VStack(alignment: .leading, spacing: 3) {
+                    if !plain.isEmpty { Text(plain).font(Theme.sans(12)).foregroundColor(Theme.muted).fixedSize(horizontal: false, vertical: true) }
+                    if !keep.isEmpty { Text(keep).font(Theme.semi(12.5)).foregroundColor(Theme.ink).fixedSize(horizontal: false, vertical: true) }
+                    if c.partial { PickChip(c: c) }
+                }
+                Spacer(minLength: 0)
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text(Row.files(c)).font(Theme.sans(11)).foregroundColor(Theme.soft)
+                    LinkKey(text: state.notesOpen ? "Hide notes" : "More about this") { state.notesOpen.toggle() }
+                }
+                .fixedSize()
+            }
+        }
+    }
+}
+
+// what's picked by hand: "25 of 312 files  ·  1.2 GB of 4.8 GB"
+struct PickChip: View {
+    let c: Cat
+    var body: some View {
+        Text(PickChip.says(c)).font(Theme.semi(11)).foregroundColor(Theme.screenInk).lineLimit(1)
+            .padding(.horizontal, 6).padding(.vertical, 1)
+            .background(RoundedRectangle(cornerRadius: 3).fill(Theme.screen))
+            .fixedSize()
+    }
+    static func says(_ c: Cat) -> String {
+        if c.pickBytes < 0 { return "measuring your picks…" }
+        let files: String = c.pickFiles <= c.files ? "\(c.pickFiles) of \(c.files) files" : "\(c.pickFiles) file" + (c.pickFiles == 1 ? "" : "s")
+        let size: String = c.pickBytes <= c.bytes ? Engine.fmt(c.pickBytes) + " of " + Engine.fmt(c.bytes) : Engine.fmt(c.pickBytes)
+        return files + "  ·  " + size
+    }
+}
+
+// a small underlined word to click
+struct LinkKey: View {
+    let text: String
+    var size: CGFloat = 12
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) { Text(text).underline() }
+            .buttonStyle(.plain).font(Theme.semi(size)).foregroundColor(Theme.ink)
+    }
+}
+
+// The open item's files. What it is stands in its row, on the left.
 struct DetailPanel: View {
     @EnvironmentObject var state: AppState
     let cat: Cat
     @State private var ageValue = 14
     @State private var unit = 2   // 0 minutes, 1 hours, 2 days
-    @State private var more = false   // the full notes, shown by "More about this item"
 
     var body: some View {
-        let c = state.cats.first { $0.id == cat.id } ?? cat
-        let older = c.ageMinutes > 0
+        let c: Cat = state.cats.first { $0.id == cat.id } ?? cat
         // every item that cleans folders shows what's in them (a single file you added has nothing inside)
-        let folders = c.roots.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }.map { $0.path }
-        let hasInside = c.kind != .trash && c.refused == nil && !folders.isEmpty
-        let showAge = c.ageChoice && c.refused == nil && !c.partial
-        let stats: String = c.refused != nil ? "Space Hunter won't clean this: \(c.refused!). Use \u{201C}Remove from cleanup list\u{201D} below."
-            : c.scanned ? "\(Engine.fmt(c.bytes))   ·   \(c.files) file" + (c.files == 1 ? "" : "s") : "Scanning…"
-        ScrollView {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text(Theme.tierName(c.level)).font(Theme.semi(12)).foregroundColor(Theme.muted)
-                    Spacer()
-                    Button("Close") { state.openID = nil }.buttonStyle(KeyStyle())
-                }
-                Text(c.name).font(Theme.bold(19)).foregroundColor(Theme.ink).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                Text(stats).font(Theme.sans(13)).foregroundColor(Theme.ink).padding(.bottom, 6)
-                // three short lines always in view; the full notes open with "More about this item"
-                VStack(alignment: .leading, spacing: 4) {
-                    summaryLine("What it is", DetailPanel.first(c.what))
-                    summaryLine("What goes", goes(c, hasInside: hasInside))
-                    summaryLine("After", DetailPanel.first(c.after))
-                }
-                Button { more.toggle() } label: { Text(more ? "Less about this item" : "More about this item").underline() }
-                    .buttonStyle(.plain).font(Theme.semi(12.5)).foregroundColor(Theme.ink).padding(.bottom, 10)
-                if more {
-                    Group {
-                        if c.isCustom, let root = c.roots.first { FolderAbout(root: root.path) } else { section("What is it?", c.what) }
-                        section("What gets cleaned", c.deletes)
-                        section("Is it safe?", c.safeText)
-                        section("What happens after", c.after)
+        let roots: [String] = c.kind == .trash ? [] : Engine.liveRoots(c)
+        let canAge: Bool = c.ageChoice && c.refused == nil && (!c.partial || c.byChat)
+        VStack(alignment: .leading, spacing: 0) {
+            PanelHead(c: c, canAge: canAge && !roots.isEmpty)
+            ScrollViewReader { scroller in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Color.clear.frame(height: 1).id("top")
+                        if let why = c.refused {
+                            Text("Space Hunter won't clean this: \(why). Use \u{201C}Remove from cleanup list\u{201D} below.")
+                                .font(Theme.sans(13)).foregroundColor(Theme.ink).fixedSize(horizontal: false, vertical: true).padding(.bottom, 6)
+                        }
+                        if state.notesOpen { PanelNotes(c: c) }
+                        else if roots.isEmpty && c.kind != .trash { PanelSummary(c: c) }
+                        if canAge && (state.ageOpen || roots.isEmpty) {
+                            AgeControls(c: c, older: c.ageMinutes > 0, ageValue: $ageValue, unit: $unit)
+                        }
+                        files(c, roots)
+                        if c.isCustom {
+                            Button("Remove from cleanup list") { remove(c) }.buttonStyle(KeyStyle()).padding(.top, 8)
+                        }
                     }
+                    .padding(.horizontal, 26).padding(.bottom, 20)
                 }
-                Group {
-                    if showAge { AgeControls(c: c, older: older, ageValue: $ageValue, unit: $unit) }
-                    if hasInside {
-                        InsideList(roots: folders, catID: c.id, isCustom: c.isCustom, exts: c.extensions, topOnly: c.topLevelOnly, exclude: c.exclude)
-                    }
-                }
-                if !c.isCustom && c.kind == .trash { FolderKeeps(cat: c) }   // the list above already shows the folders
-                if c.isCustom {
-                    Button("Remove from cleanup list") {
-                        for r in c.roots { Custom.remove(r.path) }
-                        state.openID = nil; state.reload()
-                        state.status = "Removed from the cleanup list: \(c.name)"
-                    }.buttonStyle(KeyStyle()).padding(.top, 8)
-                }
+                .onChange(of: state.notesOpen) { on in if on { scroller.scrollTo("top", anchor: .top) } }
             }
-            .padding(.horizontal, 26).padding(.vertical, 20)
+            .id(cat.id)   // a different item starts at the top; re-measuring the same one keeps the scroll where it is
         }
-        .id(cat.id)   // a different item starts at the top; re-measuring the same one keeps the scroll where it is
         .background(Theme.pane)
         .overlay(Rectangle().fill(Theme.line).frame(width: 1), alignment: .leading)
         .onAppear { load(c) }
         .onChange(of: cat.id) { _ in load(state.cats.first { $0.id == cat.id } ?? cat) }
+    }
+
+    @ViewBuilder
+    func files(_ c: Cat, _ roots: [String]) -> some View {
+        if c.kind == .trash {
+            BinList(dir: c.roots.first?.path ?? "")
+        } else if c.byChat && !roots.isEmpty {
+            PileList(cat: c)
+        } else if !roots.isEmpty {
+            InsideList(cat: c, roots: roots)
+        }
+    }
+
+    func remove(_ c: Cat) {
+        for r in c.roots { Custom.remove(r.path) }
+        state.openID = nil; state.reload()
+        state.status = "Removed from the cleanup list: \(c.name)"
     }
 
     func load(_ c: Cat) {
@@ -2105,36 +3324,71 @@ struct DetailPanel: View {
         else if m % Engine.hour == 0 { unit = 1; ageValue = m / Engine.hour }
         else { unit = 0; ageValue = m }
     }
+}
 
+// one line: whose files these are, how old they must be, Close
+struct PanelHead: View {
+    @EnvironmentObject var state: AppState
+    let c: Cat
+    let canAge: Bool
+    var body: some View {
+        HStack(alignment: .center, spacing: 14) {
+            Text(c.shortName).font(Theme.bold(15)).foregroundColor(Theme.ink).lineLimit(1).layoutPriority(1)
+            Spacer(minLength: 0)
+            if canAge { LinkKey(text: PanelHead.age(c, open: state.ageOpen)) { state.ageOpen.toggle() }.fixedSize() }
+            Button("Close") { state.openID = nil }.buttonStyle(KeyStyle()).fixedSize()
+        }
+        .padding(.horizontal, 26).padding(.top, 14).padding(.bottom, 10)
+    }
+    // the item's name is never cut for the sake of one word
+    static func age(_ c: Cat, open: Bool) -> String {
+        if open { return "Done" }
+        if c.ageMinutes <= 0 { return "Any age  \u{25BE}" }
+        let rest: String = "lder than " + Engine.fmtAge(c.ageMinutes) + "  \u{25BE}"
+        let used: CGFloat = TextSize.width(c.shortName, "SchibstedGrotesk-Bold", 15) + TextSize.width("Only o" + rest, "SchibstedGrotesk-SemiBold", 12)
+        return (used > 440 - 52 - 28 - 76 ? "O" : "Only o") + rest
+    }
+}
+
+struct PanelNotes: View {
+    let c: Cat
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if c.isCustom, let root = c.roots.first { FolderAbout(root: root.path) } else { section("What is it?", c.what) }
+            section("What gets cleaned", c.deletes)
+            section("Is it safe?", c.safeText)
+            section("What happens after", c.after)
+        }
+    }
     func section(_ h: String, _ body: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(h).font(Theme.semi(12)).foregroundColor(Theme.muted).padding(.top, 4)
             Text(body).font(Theme.sans(13)).foregroundColor(Theme.ink).fixedSize(horizontal: false, vertical: true)
         }.padding(.bottom, 8)
     }
+}
 
-    // one line of the short summary: a label column, then the text
-    func summaryLine(_ label: String, _ text: String) -> some View {
+// nothing to list: the short notes take the room
+struct PanelSummary: View {
+    let c: Cat
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            line("What it is", Cat.firstOf(c.what))
+            line("What goes", goes)
+            line("After", Cat.firstOf(c.after))
+        }
+        .padding(.bottom, 10)
+    }
+    var goes: String {
+        if c.ageChoice { return c.ageMinutes > 0 ? "Files untouched for \(Engine.fmtAge(c.ageMinutes)) or more." : "Everything in it, whatever its age." }
+        return Cat.firstOf(c.deletes)
+    }
+    func line(_ label: String, _ text: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
             Text(label).font(Theme.sans(12)).foregroundColor(Theme.muted).frame(width: 92, alignment: .leading)
             Text(text).font(Theme.sans(13)).foregroundColor(Theme.ink).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
-    }
-
-    // What the item will clean right now: all of it (by its age rule), only what you picked, or nothing yet.
-    func goes(_ c: Cat, hasInside: Bool) -> String {
-        if c.partial { return "Only the files you tick below, whatever their age, in the next clean." }
-        if !c.checked && hasInside { return "Nothing yet: tick the item, or tick files below to clean just those." }
-        if c.ageChoice { return c.ageMinutes > 0 ? "Files untouched for \(Engine.fmtAge(c.ageMinutes)) or more." : "Everything in it, whatever its age." }
-        return DetailPanel.first(c.deletes)
-    }
-
-    // the first sentence of a note, for the short summary
-    static func first(_ t: String) -> String {
-        guard let r = t.range(of: ". ") else { return t }
-        let i = t.distance(from: t.startIndex, to: r.lowerBound)
-        return i > 0 && i < 160 ? String(t[..<r.lowerBound]) + "." : t
     }
 }
 
@@ -2162,7 +3416,7 @@ struct AgeControls: View {
                 Button("days") { unit = 2; commit() }.buttonStyle(KeyStyle(toggled: older && unit == 2))
             }
             .disabled(!older)
-            Text(older ? "Files untouched or added within \(Engine.fmtAge(c.ageMinutes)) stay." : "Every file, whatever its age.")
+            Text(older ? "Files changed or added in the last \(Engine.fmtAge(c.ageMinutes)) stay." : "Every file, whatever its age.")
                 .font(Theme.sans(12)).foregroundColor(Theme.muted).fixedSize(horizontal: false, vertical: true).padding(.bottom, 10)
         }
     }
@@ -2170,49 +3424,6 @@ struct AgeControls: View {
     func commit() {
         let minutes = max(1, ageValue) * (unit == 2 ? Engine.day : unit == 1 ? Engine.hour : 1)
         state.setAge(c.id, minutes)
-    }
-}
-
-// The item's folders, each with a keep switch (kept folders are protected).
-struct FolderKeeps: View {
-    @EnvironmentObject var state: AppState
-    let cat: Cat
-    @State private var tick = 0
-    var body: some View {
-        let list = folders()
-        let kept = Keep.all
-        VStack(alignment: .leading, spacing: 4) {
-            if !list.isEmpty {
-                Text("Folders  ·  keep one to never clean it").font(Theme.semi(12)).foregroundColor(Theme.muted).padding(.top, 4)
-                ForEach(Array(list.prefix(14)), id: \.self) { p in
-                    FolderKeepRow(path: p, isKept: Keep.isKept(p, kept)) {
-                        if Keep.isKept(p, Keep.all) { Keep.remove(p) } else { Keep.add(p) }
-                        tick += 1; state.scan([cat.id])
-                    }
-                }
-                if list.count > 14 { Text("+ \(list.count - 14) more").font(Theme.sans(11)).foregroundColor(Theme.soft) }
-            }
-        }
-        .background(Color.clear.opacity(tick < 0 ? 1 : 0))   // redraw on tick without rebuilding (keeps the scroll)
-    }
-
-    func folders() -> [String] {
-        let roots = cat.roots.filter { FileManager.default.fileExists(atPath: $0.path) }
-        if cat.kind != .subfolders { return roots.map { $0.path } }
-        return roots.flatMap { Engine.dirs($0).map { $0.path } }
-    }
-}
-
-struct FolderKeepRow: View {
-    let path: String
-    let isKept: Bool
-    let toggle: () -> Void
-    var body: some View {
-        HStack(spacing: 8) {
-            Button(isKept ? "Kept" : "Keep") { toggle() }.buttonStyle(KeyStyle(toggled: isKept))
-            Button(path.replacingOccurrences(of: Engine.home.path, with: "~")) { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
-                .buttonStyle(.plain).font(Theme.sans(12)).foregroundColor(isKept ? Theme.soft : Theme.ink).lineLimit(1).truncationMode(.middle)
-        }
     }
 }
 
@@ -2257,10 +3468,10 @@ struct ConfirmSheet: View {
                 Button(!trashing ? "Permanently delete \(Engine.fmt(total))" : "Move \(Engine.fmt(total)) to Trash") {
                     confirm = false
                     let trash = trashing
-                    let chosenSel = sel   // exactly what this sheet showed
+                    let chosenSel = AppState.freeze(sel)   // exactly what this sheet showed
                     // let the confirm sheet finish closing before the progress sheet opens
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { state.clean(toTrash: trash, sel: chosenSel) }
-                }.buttonStyle(KeyStyle(primary: true))
+                }.buttonStyle(KeyStyle(primary: true)).disabled(state.scanning > 0 || sel.isEmpty)
             }
         }
         .padding(26).frame(width: 560).frame(minHeight: 320).background(Theme.chassis)
@@ -2711,10 +3922,10 @@ struct WindowReader: NSViewRepresentable {
 
 final class GuideModel: ObservableObject {
     static let steps: [(title: String, body: String)] = [
-        ("This is what you can free", "The big number is what's ticked right now. The bar is your disk: orange is ticked, hatched is what you could still free. On the right, your disk's free space."),
+        ("This is what you can free", "The big number is what's ticked right now. Each bar is one of your disks: orange is ticked, hatched is what you could still free. Beside it, the space you have now and after cleaning."),
         ("Three sections, by how careful to be", "Quick clean is safe and ticked for you. Big caches come back when they're needed. Deep clean may include your work. The small box ticks or unticks a whole section."),
         ("Each row is one thing to clean", "Tick a row to include it; the size is what it would free. Click the row itself to see what it is."),
-        ("What it is, what goes, what happens after", "Every item explains itself. Some let you choose \u{201C}only older than\u{201D} or \u{201C}everything\u{201D}. Under What's inside, untick files to keep them, or tick just a few to clean only those."),
+        ("What's in it, right beside it", "The row you open says what it is and whether you'd miss it. Here are its files: untick what should stay, or tick just a few to clean only those. Click a folder to look inside. The age at the top decides how old files must be."),
         ("See what fills your disk", "Storage map shows every folder by size, on any drive. Nothing there deletes anything; you can add a folder to your cleanup list."),
         ("Protect folders, or start over", "Protected folders are never cleaned, whatever is ticked; your own files already are. Back to recommended ticks only Quick clean again."),
         ("Clean always asks first", "You see the list of what goes and choose Permanently delete or Trash. When it's done, a ring shows the space you got back."),
@@ -3026,12 +4237,16 @@ struct VolumeChoice: Identifiable, Equatable {
     let total: Int64, free: Int64
     let removable: Bool
 
+    static let keys: [URLResourceKey] = [.volumeNameKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey, .volumeIsRemovableKey, .volumeIsInternalKey]
+    static func home() -> VolumeChoice {
+        let v = try? URL(fileURLWithPath: "/").resourceValues(forKeys: Set(keys))
+        return VolumeChoice(id: Engine.home.path, name: "Home folder", total: Int64(v?.volumeTotalCapacity ?? 0),
+                            free: Int64(v?.volumeAvailableCapacity ?? 0), removable: false)
+    }
+
+    // Called off the main thread: a network folder that's offline takes long to answer.
     static func all() -> [VolumeChoice] {
-        let keys: [URLResourceKey] = [.volumeNameKey, .volumeTotalCapacityKey, .volumeAvailableCapacityKey, .volumeIsRemovableKey, .volumeIsInternalKey]
-        var out: [VolumeChoice] = []
-        let rootV = try? URL(fileURLWithPath: "/").resourceValues(forKeys: Set(keys))
-        out.append(VolumeChoice(id: Engine.home.path, name: "Home folder", total: Int64(rootV?.volumeTotalCapacity ?? 0),
-                                free: Int64(rootV?.volumeAvailableCapacity ?? 0), removable: false))
+        var out: [VolumeChoice] = [home()]
         for u in FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? [] {
             guard let v = try? u.resourceValues(forKeys: Set(keys)), let total = v.volumeTotalCapacity, total > 0 else { continue }
             out.append(VolumeChoice(id: u.path, name: v.volumeName ?? u.lastPathComponent, total: Int64(total),
@@ -3116,8 +4331,13 @@ struct FinderView: View {
             FinderHeader(scanner: scanner, current: current, target: target)
             HStack(spacing: 8) {
                 Button {
-                    choices = VolumeChoice.all()
-                    withAnimation(.easeOut(duration: 0.16)) { listOpen = true }
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        let all: [VolumeChoice] = VolumeChoice.all()
+                        DispatchQueue.main.async {
+                            choices = all
+                            withAnimation(.easeOut(duration: 0.16)) { listOpen = true }
+                        }
+                    }
                 } label: {
                     HStack(spacing: 10) {
                         Text(place?.name ?? "Home folder").font(Theme.bold(13)).lineLimit(1)
@@ -3176,7 +4396,7 @@ struct FinderView: View {
             }
         }
         .onExitCommand { withAnimation(.easeOut(duration: 0.12)) { listOpen = false } }
-        .onAppear { if scanner.root == nil { place = VolumeChoice.all().first; start(Engine.home.path) } }
+        .onAppear { if scanner.root == nil { place = VolumeChoice.home(); start(Engine.home.path) } }
         .onDisappear { scanner.cancel = true }   // closing the map stops its scan
         .onReceive(NotificationCenter.default.publisher(for: AppWindows.willClose)) { n in
             if n.object as? String == "finder" { scanner.cancel = true }
@@ -3318,224 +4538,692 @@ struct PathBar: View {
     }
 }
 
-// What's inside an item: its files and sub-folders, each with a tick box. In a ticked item everything ticked is
-// cleaned (unticking keeps it always); in an unticked item only what you tick here is cleaned, in the next clean.
-// Clicking a folder's name opens it, and Back goes up (never above the item's own folders).
-struct InsideList: View {
+// The line over a file list: what to do here, and Tick all / Untick all when they'd do something.
+struct ListBar: View {
     @EnvironmentObject var state: AppState
-    let roots: [String]
-    let catID: String
-    var isCustom = false
-    var exts: Set<String>? = nil   // only these files (old installers in Downloads)
-    var topOnly = false
-    var exclude: Set<String> = []  // folders never touched (an agent's memory)
-    @State private var here = ""   // "" = the top, all of the item's folders at once
-    @State private var tick = 0
-    @State private var sizes: [String: Int64] = [:]   // each folder's size, filled in as it's measured
-    @State private var times: [String: FolderTimes] = [:]   // each folder's newest and oldest file, measured with its size
-    struct Entry: Identifiable { let id: String; let name: String; let dir: Bool; let size: Int64; var modified = Date.distantPast; var sub: String? = nil }
-    // newest: the folder's own changed date or its newest file (as the clean counts a subfolder); oldest: its oldest
-    // file, nil when it has none; own: the folder's own age, which decides for a folder with no files
-    struct FolderTimes { let newest: Date; let newestFile: Date; let oldest: Date?; let own: Date }   // newestFile: files only
-
-    func rootOf(_ p: String) -> String? { roots.first { p == $0 || p.hasPrefix($0 + "/") } }
-
-    // What the age choice does to a row in a ticked item: 2 it goes, 1 some of it goes (newer files stay), 0 it stays.
-    // Follows the age as you change it. Picks in an unticked item go whatever their age (age is 0 there).
-    func ageState(_ e: Entry, age: Int, kind: Kind) -> Int {
-        if age <= 0 { return 2 }
-        let cut = Date().addingTimeInterval(-Double(age) * 60)
-        if kind == .subfolders {   // a whole subfolder goes only when nothing in it is newer
-            guard let root = rootOf(e.id) else { return 2 }
-            let rel = String(e.id.dropFirst(root.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            let first: String = rel.components(separatedBy: "/").first ?? ""
-            let top: String = rel.isEmpty || !rel.contains("/") ? e.id : root + "/" + first
-            if top == e.id {
-                if !e.dir { return e.modified < cut ? 2 : 0 }
-                guard let t = times[e.id] else { return 2 }   // not measured yet
-                return t.newest < cut ? 2 : 0
-            }
-            guard let t = times[top] else { return 2 }   // deeper inside: its subfolder decides, once measured
-            return t.newest < cut ? 2 : 0
-        }
-        if !e.dir { return e.modified < cut ? 2 : 0 }
-        guard let t = times[e.id] else { return 2 }   // not measured yet
-        guard let oldest = t.oldest else { return t.own < cut ? 2 : 0 }   // no files in it: its own date decides
-        return t.newestFile < cut ? 2 : oldest >= cut ? 0 : 1   // files only: a folder's own date doesn't hold its old files back
-    }
-
+    let cat: Cat
+    let text: String
+    let hint: String
     var body: some View {
-        let skip = Custom.skip
-        let c = state.cats.first { $0.id == catID }
-        let whole = c?.checked ?? true          // ticked: everything here is cleaned unless unticked
-        let partial = c?.partial ?? false       // unticked with picks: only what is ticked here
-        let picks: Set<String> = c?.picks ?? []
-        let pickBytes: Int64 = c?.pickBytes ?? -1
-        // files newer than the item's age stay, but only in a ticked item (a file picked by hand goes whatever its age)
-        let ageLimit: Int = whole && (c?.ageChoice ?? false) ? (c?.ageMinutes ?? 0) : 0
-        let entries = here.isEmpty ? roots.flatMap { r in list(r, sub: "in " + r.replacingOccurrences(of: Engine.home.path, with: "~")) } : list(here, sub: nil)
-        let pickedText: String = "\(picks.count) picked" + (pickBytes >= 0 ? "  ·  " + Engine.fmt(pickBytes) : "")
-        let kind: Kind = c?.kind ?? .contents
-        let wholeText: String = ageLimit > 0 ? "Only files older than " + Engine.fmtAge(ageLimit) : "All of it, except anything unticked"
-        let barText: String = c == nil ? "" : whole ? wholeText : partial ? pickedText : "Nothing picked yet"
-        let hint: String = whole ? "Everything ticked is cleaned. Untick anything that should always stay. Click a folder to look inside it."
-            : partial ? "Just the ticked files and folders are cleaned, this once. Select all cleans the whole item."
-            : "Tick files or folders to clean just those, this once, or Select all for the whole item. Click a folder to look inside it."
-        VStack(alignment: .leading, spacing: 0) {
-            Text(isCustom ? "Inside this folder" : "What's inside").font(Theme.semi(12)).foregroundColor(Theme.muted).padding(.top, 4)
-            Text(hint).font(Theme.sans(12)).foregroundColor(Theme.soft).fixedSize(horizontal: false, vertical: true).padding(.bottom, 6)
-            // the bar: what is picked, and Select all / Clear at the right
-            HStack(spacing: 16) {
-                Text(barText).font(Theme.semi(12)).foregroundColor(partial ? Theme.orangeDeep : Theme.muted).lineLimit(1)
-                Spacer(minLength: 8)
-                Button { selectAll() } label: { Text("Select all").underline() }
-                    .buttonStyle(.plain).font(Theme.semi(12)).foregroundColor(Theme.ink)
-                Button { clearAll() } label: { Text("Clear").underline() }
-                    .buttonStyle(.plain).font(Theme.semi(12)).foregroundColor(Theme.ink)
-            }
-            .padding(.vertical, 6)
-            .overlay(Rectangle().fill(Theme.line).frame(height: 1), alignment: .bottom)
-            if !here.isEmpty {
-                let root = rootOf(here) ?? here
-                HStack(spacing: 8) {
-                    Button { here = roots.contains(here) ? "" : (here as NSString).deletingLastPathComponent } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "chevron.left").font(.system(size: 11, weight: .bold))
-                            Text("Back  ·  " + (root as NSString).lastPathComponent + String(here.dropFirst(root.count)).replacingOccurrences(of: "/", with: "  \u{203A}  ")).lineLimit(1).truncationMode(.middle)
-                        }
-                    }
-                    .buttonStyle(.plain).font(Theme.semi(12)).foregroundColor(Theme.ink)
-                    Spacer(minLength: 8)
-                    Button { NSWorkspace.shared.open(URL(fileURLWithPath: here)) } label: { Text("Open in Finder").underline() }
-                        .buttonStyle(.plain).font(Theme.sans(12)).foregroundColor(Theme.ink)
-                }
-                .padding(.vertical, 6)
-                .overlay(Rectangle().fill(Theme.line).frame(height: 1), alignment: .bottom)
-            }
-            if entries.isEmpty { Text("Empty").font(Theme.sans(12)).foregroundColor(Theme.soft).padding(.vertical, 6) }
-            ForEach(Array(entries.prefix(60))) { e in
-                let parent = (e.id as NSString).deletingLastPathComponent
-                let inheritedSkip = !roots.contains(parent) && Custom.isSkipped(parent, skip)
-                let ownSkip = Custom.isSkipped(e.id, skip)
-                let inheritedPick = picks.contains(where: { e.id.hasPrefix($0 + "/") })   // a folder around it is picked
-                let keptByYou = whole && (inheritedSkip || ownSkip)   // unticked by you: the age doesn't matter
-                // the age choice, in a ticked item only: 2 goes, 1 some of it goes, 0 too new (stays, and the age decides)
-                let ast: Int = whole && !keptByYou ? ageState(e, age: ageLimit, kind: kind) : 2
-                let tooNew = ast == 0
-                let locked = inheritedSkip || (!whole && (inheritedPick || ownSkip)) || tooNew   // something around it, or the age, decides
-                let on = !tooNew && (whole ? !(inheritedSkip || ownSkip) : (picks.contains(e.id) || inheritedPick))
-                let fileSize: String = tooNew ? "too new, stays" : e.size < 1024 ? "under 1 KB" : Engine.fmt(e.size)
-                let measured: String = sizes[e.id].map { Engine.fmt($0) + "  ·  " } ?? ""
-                let dirWord: String = ast == 1 ? "newer files stay" : "folder"
-                let dirSize: String = tooNew ? "too new, stays" : measured + dirWord
-                let sizeText: String = e.dir ? dirSize : fileSize
-                HStack(spacing: 10) {
-                    Button { tap(e.id, whole: whole, locked: locked, ownSkip: ownSkip) } label: { Check(on: on && ast != 1, partial: on && ast == 1, locked: locked) }
-                        .buttonStyle(.plain)
-                    Button { if e.dir { here = e.id } } label: {
-                        VStack(alignment: .leading, spacing: 1) {
-                            HStack(spacing: 8) {
-                                Text(e.name).lineLimit(1).truncationMode(.middle)
-                                Spacer()
-                                Text(sizeText).foregroundColor(Theme.soft)
-                                if e.dir { Chevron(color: Theme.soft) }
-                            }
-                            if let sub = e.sub { Text(sub).font(Theme.sans(10.5)).foregroundColor(Theme.soft).lineLimit(1).truncationMode(.middle) }   // which folder it comes from
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain).font(Theme.sans(12.5)).foregroundColor(Theme.ink)
-                }
-                .padding(.vertical, 5)
-                .overlay(Rectangle().fill(Theme.line).frame(height: 1), alignment: .bottom)
-            }
-            if entries.count > 60 { Text("+ \(entries.count - 60) more (open the folder in Finder to see them all)").font(Theme.sans(11)).foregroundColor(Theme.soft).padding(.top, 6) }
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(text).font(Theme.bold(13)).foregroundColor(Theme.ink).lineLimit(1).fixedSize()
+            Text(hint).font(Theme.sans(11)).foregroundColor(Theme.soft).lineLimit(1)
+            Spacer(minLength: 4)
+            if !cat.checked { LinkKey(text: "Tick all") { set(true) }.fixedSize() }
+            if cat.checked || cat.partial { LinkKey(text: "Untick all") { set(false) }.fixedSize().padding(.leading, 8) }
         }
-        // tick only redraws the list (the keep list isn't observed). It used to be the list's .id, which rebuilt it on
-        // every tick: the folder shown went back to the top and the panel's scroll jumped up.
-        .background(Color.clear.opacity(tick < 0 ? 1 : 0))
-        .padding(.bottom, 12)
-        .onChange(of: catID) { _ in here = "" }
-        .onAppear { measure(here) }
-        .onChange(of: here) { h in measure(h) }
+        .padding(.vertical, 7)
+        .overlay(Rectangle().fill(Theme.line).frame(height: 1), alignment: .bottom)
+    }
+    // what you chose to always keep stays kept
+    func set(_ on: Bool) {
+        guard let i = state.cats.firstIndex(where: { $0.id == cat.id }) else { return }
+        state.cats[i].checked = on; state.cats[i].picks = []
+        state.picksChanged(cat.id)
+    }
+}
+
+enum InsideLine: Identifiable {
+    case head(Int)
+    case row(InsideEntry)
+    case foot(InsideEntry)          // under an open folder: show the rest, open in Finder
+    case tail(Int, Int, Int64)      // a group's small ones: group, how many, how much
+    case note(String)
+    var id: String {
+        switch self {
+        case .head(let g): return "head|\(g)"
+        case .row(let e): return "row|" + e.path
+        case .foot(let e): return "foot|" + e.path
+        case .tail(let g, _, _): return "tail|\(g)"
+        case .note(let t): return "note|" + t
+        }
+    }
+}
+
+// The rows of an item's file list. Folders are measured off the main thread; everything here changes on it.
+final class InsideModel: ObservableObject {
+    @Published private(set) var lines: [InsideLine] = []
+    @Published private(set) var rules: InsideRules?
+    @Published private(set) var sorted = false
+    @Published private(set) var groups = 0
+    private(set) var opened = Set<Int>()       // groups whose small ones are shown
+    private var rows: [InsideEntry] = []
+    private var order: [Int: [InsideEntry]] = [:]
+    private var roots: [String] = []
+    private var token = 0
+    private var hovering = false
+    private var wantSort = false
+    private var shifted = Date.distantPast
+    private var folded = false
+
+    // rows just moved: a click meant for another row is ignored
+    var settled: Bool { Date().timeIntervalSince(shifted) > 0.5 }
+
+    func open(_ cat: Cat, _ roots: [String]) {
+        token += 1
+        let my: Int = token
+        self.roots = roots
+        rows = []; order = [:]; opened = []; sorted = false; wantSort = false; groups = 0
+        lines = [InsideLine.note("looking inside\u{2026}")]
+        update(cat)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var found: [InsideEntry] = []
+            for r in roots { found += InsideEntry.list(r, cat, depth: 0, up: nil) ?? [] }
+            let first: [InsideEntry] = found.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            DispatchQueue.main.async {
+                guard let self = self, self.token == my else { return }
+                self.rows = first; self.flat()
+            }
+            self?.measure(first, cat, top: true, my)
+            DispatchQueue.main.async {
+                guard let self = self, self.token == my else { return }
+                self.settle()
+            }
+        }
     }
 
-    // A row's box. In a ticked item, unticking puts it on the "always keep" list; in an unticked item, ticking picks
-    // it for the next clean (a picked folder covers everything in it).
-    func tap(_ path: String, whole: Bool, locked: Bool, ownSkip: Bool) {
-        if locked { return }
-        if whole {
-            Custom.setSkipped(path, !ownSkip); tick += 1; state.scan([catID])
+    func close() { token += 1 }
+
+    // On a background queue: sizes arrive a few at a time.
+    private func measure(_ list: [InsideEntry], _ cat: Cat, top: Bool, _ my: Int) {
+        var batch: [(InsideEntry, FolderSize)] = []
+        var last = Date()
+        func send() {
+            let ready = batch
+            batch = []
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, self.token == my else { return }
+                for (e, m) in ready { e.m = m; e.timed = true }
+                self.refresh()
+            }
+        }
+        for e in list where e.dir {
+            guard let m = FolderSize.measure(e.path, cat, top: top, stop: { [weak self] in self?.token != my }) else { return }
+            batch.append((e, m))
+            if Date().timeIntervalSince(last) > 0.4 { send(); last = Date() }
+        }
+        send()
+    }
+
+    // the item changed (a tick, a keep): every row reads anew; they're grouped again once the pointer has left
+    func update(_ cat: Cat) {
+        rules = makeRules(cat)
+        if sorted { settle() }
+    }
+    private func refresh() { if let r = rules { rules = makeRules(r.cat) } }
+    private func makeRules(_ cat: Cat) -> InsideRules {
+        var tops: [String: Date] = [:]
+        for e in rows where e.dir && e.timed { tops[e.path] = e.m.newest }
+        return InsideRules(cat: cat, roots: roots, skip: Custom.skip, tops: tops)
+    }
+
+    func hover(_ on: Bool) {
+        hovering = on
+        if !on && wantSort { sort() }
+    }
+    private func settle() {
+        if hovering && sorted { wantSort = true } else { sort() }
+    }
+
+    private func sort() {
+        guard let r = rules else { return }
+        wantSort = false
+        var by: [Int: [InsideEntry]] = [:]
+        for e in rows where !e.isEmptyFolder {
+            e.group = r.group(e)
+            by[e.group, default: []].append(e)
+        }
+        for g in by.keys { by[g]?.sort { $0.m.size > $1.m.size } }
+        order = by; groups = by.count; sorted = true
+        shifted = Date()
+        flat()
+        if !folded, let n = TestRun.number("--fold") {   // test hook: open the first N folders
+            folded = true
+            for e in (order[0] ?? []).filter({ $0.dir }).prefix(n) { unfold(e) }
+        }
+    }
+
+    private func flat() {
+        var out: [InsideLine] = []
+        if !sorted {
+            for e in rows.prefix(300) { add(e, &out) }
+            if rows.isEmpty { out = [InsideLine.note("looking inside\u{2026}")] }
+            lines = out
             return
         }
-        guard let i = state.cats.firstIndex(where: { $0.id == catID }) else { return }
-        var p = state.cats[i].picks
-        if p.contains(path) { p.remove(path) }
-        else { p = p.filter { !$0.hasPrefix(path + "/") }; p.insert(path) }   // now covered by the folder
-        state.cats[i].picks = p
-        tick += 1; state.picksChanged(catID)
+        for g in [0, 1, 3, 2] {
+            guard let list = order[g], !list.isEmpty else { continue }
+            if order.count > 1 { out.append(.head(g)) }
+            let show: Int = shown(g, list.count)
+            for e in list.prefix(show) { add(e, &out) }
+            if list.count > show {
+                let rest: Int64 = list.dropFirst(show).reduce(Int64(0)) { $0 + $1.m.size }
+                out.append(.tail(g, list.count - show, rest))
+            }
+        }
+        let bare: Int = rows.filter { $0.isEmptyFolder }.count
+        if bare > 0 { out.append(.note("+ \(bare) empty folder" + (bare == 1 ? "" : "s"))) }
+        if out.isEmpty { out.append(.note("Nothing in it to clean")) }
+        lines = out
     }
 
-    // Select all: the whole item, with nothing held back here
-    func selectAll() {
-        for sp in Custom.skip where roots.contains(where: { sp == $0 || sp.hasPrefix($0 + "/") }) { Custom.setSkipped(sp, false) }
-        guard let i = state.cats.firstIndex(where: { $0.id == catID }) else { return }
-        state.cats[i].checked = true; state.cats[i].picks = []
-        tick += 1; state.picksChanged(catID)
+    private func shown(_ g: Int, _ n: Int) -> Int {
+        if opened.contains(g) { return min(n, 300) }
+        var most = 300
+        if g == 0 || g == 3 { most = InsideRules.first }
+        if g == 1 && rules?.whole == true { most = 3 }
+        return n <= most + 2 ? n : most
     }
 
-    // Clear: nothing from this item
-    func clearAll() {
-        guard let i = state.cats.firstIndex(where: { $0.id == catID }) else { return }
-        state.cats[i].checked = false; state.cats[i].picks = []
-        tick += 1; state.picksChanged(catID)
+    private func add(_ e: InsideEntry, _ out: inout [InsideLine]) {
+        out.append(.row(e))
+        guard e.opened, let kids = e.kids else { return }
+        for k in kids.prefix(e.shown) { add(k, &out) }
+        out.append(.foot(e))
     }
 
-    func measure(_ dir: String) {
-        let dirs = (dir.isEmpty ? roots.flatMap { list($0, sub: nil) } : list(dir, sub: nil)).filter { $0.dir }.map { $0.id }
-        let keys: [URLResourceKey] = [.totalFileAllocatedSizeKey, .isRegularFileKey, .contentModificationDateKey, .creationDateKey, .addedToDirectoryDateKey]
-        let keySet = Set(keys)
-        DispatchQueue.global(qos: .utility).async {
-            for d in dirs {
-                // its size, and its newest and oldest file, so the age choice can tick it (all old), dash it (some) or leave it
-                var sum: Int64 = 0
-                let url = URL(fileURLWithPath: d)
-                let dv = try? url.resourceValues(forKeys: [.contentModificationDateKey, .creationDateKey, .addedToDirectoryDateKey])
-                let own: Date = dv.map { Engine.ageDate($0) } ?? Date.distantPast
-                var newest: Date = dv?.contentModificationDate ?? Date.distantPast   // the folder's own date first, as Engine.newest
-                var oldest: Date? = nil
-                var newestFile: Date = Date.distantPast
-                if let e = FileManager.default.enumerator(at: url, includingPropertiesForKeys: keys, options: [], errorHandler: { _, _ in true }) {
-                    for case let u as URL in e {
-                        guard let v = try? u.resourceValues(forKeys: keySet), v.isRegularFile == true else { continue }
-                        sum += Int64(v.totalFileAllocatedSize ?? 0)
-                        let t = Engine.ageDate(v)
-                        if t > newest { newest = t }
-                        if t > newestFile { newestFile = t }
-                        if let o = oldest { if t < o { oldest = t } } else { oldest = t }
-                    }
+    func showAll(_ group: Int) { opened.insert(group); flat() }
+    func showAll(in e: InsideEntry) { e.all = true; flat() }
+
+    // A folder opens under its own row, read again each time; its files are measured first, so nothing jumps.
+    func unfold(_ e: InsideEntry) {
+        if e.opened { e.opened = false; e.kids = nil; e.all = false; flat(); return }
+        guard let cat = rules?.cat else { return }
+        e.opened = true; e.kids = nil
+        flat()
+        let my: Int = token
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let found: [InsideEntry]? = InsideEntry.list(e.path, cat, depth: e.depth + 1, up: e)
+            var kids: [InsideEntry] = []
+            for k in found ?? [] {
+                if k.dir {
+                    guard let m = FolderSize.measure(k.path, cat, top: false, stop: { [weak self] in self?.token != my }) else { return }
+                    k.m = m; k.timed = true
                 }
-                let ft = FolderTimes(newest: newest, newestFile: newestFile, oldest: oldest, own: own)
-                DispatchQueue.main.async { sizes[d] = sum; times[d] = ft }
+                kids.append(k)
+            }
+            let ready: [InsideEntry] = kids.sorted { $0.m.size > $1.m.size }
+            let denied: Bool = found == nil
+            DispatchQueue.main.async {
+                guard let self = self, self.token == my, e.opened else { return }
+                e.kids = ready
+                if denied { e.m.denied = true; e.m.holds = "Couldn't look inside" }
+                self.shifted = Date()
+                self.flat()
+            }
+        }
+    }
+}
+
+// What's in an item: its files and folders, biggest first. In a ticked item everything ticked is cleaned (unticking
+// keeps it always); in an unticked one only what you tick here goes, in the next clean.
+struct InsideList: View {
+    @EnvironmentObject var state: AppState
+    let cat: Cat
+    let roots: [String]
+    @StateObject private var model = InsideModel()
+    struct Ticks: Equatable { let checked: Bool; let picks: Set<String> }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ListBar(cat: cat, text: barText, hint: barHint)
+            if let r = model.rules {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(model.lines) { l in line(l, r) }
+                }
+            }
+        }
+        .padding(.bottom, 12)
+        .onHover { h in model.hover(h) }
+        .onAppear { model.open(current, roots) }
+        .onDisappear { model.close() }
+        .onChange(of: Ticks(checked: cat.checked, picks: cat.picks)) { _ in model.update(current) }
+        .onChange(of: cat.ageMinutes) { _ in model.open(current, roots) }
+        .onChange(of: state.cleanDone) { done in if done { model.open(current, roots) } }
+    }
+
+    var current: Cat { state.cats.first { $0.id == cat.id } ?? cat }
+
+    var barText: String {
+        if cat.checked { return "Untick what should always stay" }
+        if !cat.partial { return "Tick what to delete" }
+        return "\(cat.picks.count) ticked" + (cat.pickBytes >= 0 ? "  ·  " + Engine.fmt(cat.pickBytes) : "")
+    }
+    var barHint: String {
+        if cat.partial { return cat.ageChoice && cat.ageMinutes > 0 ? "whatever their age" : "" }
+        return !cat.checked && model.sorted && model.groups == 1 ? "biggest first" : ""
+    }
+
+    @ViewBuilder
+    func line(_ l: InsideLine, _ r: InsideRules) -> some View {
+        switch l {
+        case .head(let g): InsideHead(text: r.heading(g), warn: g == 1 && !r.whole)
+        case .row(let e): InsideRow(e: e, text: InsideText.of(e, r), opened: e.opened, tick: { tap(e) }, open: { if model.settled { model.unfold(e) } })
+        case .foot(let e): InsideFoot(e: e, left: (e.kids?.count ?? 0) - e.shown, all: e.all) { model.showAll(in: e) }
+        case .tail(let g, let n, let size): InsideTail(count: n, rest: tailText(g, size, r), opened: model.opened.contains(g)) { model.showAll(g) }
+        case .note(let t): Text(t).font(Theme.sans(11.5)).foregroundColor(Theme.soft).padding(.vertical, 9).padding(.leading, 30)
+        }
+    }
+
+    func tailText(_ g: Int, _ size: Int64, _ r: InsideRules) -> String {
+        let s: String = size < 1024 ? "under 1 KB" : Engine.fmt(size)
+        if !r.whole { return "  ·  " + s + " together" }
+        return "  ·  " + s + (g == 0 ? ", also cleaned" : ", also staying")
+    }
+
+    // A row's box
+    func tap(_ e: InsideEntry) {
+        guard model.settled, let r = model.rules, let i = state.cats.firstIndex(where: { $0.id == cat.id }) else { return }
+        if r.skip.contains(e.path) {   // you kept it: a click stops keeping it, and never picks it in the same go
+            if !r.whole && r.inheritedPick(e.path) {   // its folder is ticked: once let go, it must not go with the folder unasked
+                guard r.leavable(e) else { return }
+                state.cats[i].picks = r.leave(e)
+            }
+            Custom.setSkipped(e.path, false)
+        } else if r.canLeave(e) {
+            state.cats[i].picks = r.leave(e)
+        } else if r.locked(e.path) || (r.whole && r.ageOf(e) == 0) {
+            return   // the folder around it, or the age, decides
+        } else if r.whole {   // unticking in a ticked item: always keep it
+            Custom.setSkipped(e.path, true)
+        } else {
+            var p: Set<String> = state.cats[i].picks
+            if p.contains(e.path) { p.remove(e.path) }
+            else { p = p.filter { !$0.hasPrefix(e.path + "/") }; p.insert(e.path) }   // now covered by the folder
+            state.cats[i].picks = p
+        }
+        state.picksChanged(cat.id)
+        model.update(state.cats[i])
+    }
+}
+
+struct InsideHead: View {
+    let text: String
+    let warn: Bool
+    var body: some View {
+        Text(text).font(Theme.semi(11.5)).foregroundColor(warn ? Theme.orangeDeep : Theme.muted).lineLimit(1)
+            .padding(.top, 10).padding(.bottom, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(Rectangle().fill(Theme.line).frame(height: 1), alignment: .bottom)
+    }
+}
+
+struct InsideRow: View {
+    let e: InsideEntry
+    let text: InsideText
+    let opened: Bool
+    let tick: () -> Void
+    let open: () -> Void
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Button(action: tick) { Check(on: text.on, partial: text.part, locked: text.locked).contentShape(Rectangle()) }.buttonStyle(.plain)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                    Text(text.title).font(Theme.semi(12.5)).foregroundColor(text.dim ? Theme.soft : Theme.ink).lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    Text(text.size).font(Theme.semi(12)).foregroundColor(text.dim ? Theme.soft : Theme.ink).fixedSize()
+                }
+                Text(text.sub).font(Theme.sans(11)).foregroundColor(text.warn ? Theme.orangeDeep : Theme.soft).lineLimit(1)
+            }
+            Chevron(color: e.dir ? Theme.soft : Color.clear).rotationEffect(.degrees(opened ? 90 : 0))
+        }
+        .padding(.leading, InsideText.indent(e.depth))
+        .frame(height: 43)
+        .overlay(Rectangle().fill(Theme.line).frame(height: 1).padding(.leading, 29 + InsideText.indent(e.depth)), alignment: .bottom)
+        .contentShape(Rectangle())
+        .onTapGesture { if e.dir { open() } }
+        .help(e.path)
+    }
+}
+
+struct InsideFoot: View {
+    let e: InsideEntry
+    let left: Int
+    let all: Bool
+    let more: () -> Void
+    var body: some View {
+        HStack(spacing: 8) {
+            if e.kids?.isEmpty ?? true {
+                Text("Nothing in it to clean").font(Theme.sans(11.5)).foregroundColor(Theme.soft)
+            } else if left > 0 && all {
+                Text("+ \(left) smaller").font(Theme.sans(11.5)).foregroundColor(Theme.soft)
+            } else if left > 0 {
+                LinkKey(text: "Show the other \(left)", size: 11.5, action: more)
+            }
+            Spacer(minLength: 8)
+            LinkKey(text: "Open in Finder", size: 11.5) { NSWorkspace.shared.open(URL(fileURLWithPath: e.path)) }
+        }
+        .padding(.leading, 29 + InsideText.indent(e.depth + 1)).frame(height: 32)
+        .overlay(Rectangle().fill(Theme.line).frame(height: 1), alignment: .bottom)
+    }
+}
+
+struct InsideTail: View {
+    let count: Int
+    let rest: String
+    let opened: Bool
+    let more: () -> Void
+    var body: some View {
+        HStack(spacing: 0) {
+            if opened { Text("+ \(count) smaller").font(Theme.sans(11.5)).foregroundColor(Theme.soft) }
+            else { LinkKey(text: "Show the other \(count)", size: 11.5, action: more) }
+            Text(rest).font(Theme.sans(11.5)).foregroundColor(Theme.soft).lineLimit(1)
+        }
+        .padding(.leading, 29).frame(height: 32)
+    }
+}
+
+// Old AI chats by name, in piles sorted by what you'd lose.
+final class PileModel: ObservableObject {
+    @Published private(set) var rows: [ChatRow]?
+    @Published private(set) var live = 0
+    @Published var open: Set<Pile> = [.chats]   // the names are what needs checking, so they're in view
+    @Published var all: Set<Pile> = []
+    private(set) var order: [Pile] = []         // sorted when the panel opens, never while you're in it
+    private(set) var keptFirst = Set<String>()
+    private var token = 0
+    static let most = 300
+
+    func read(_ cat: Cat) {
+        token += 1
+        let my: Int = token
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let stop: () -> Bool = { [weak self] in self?.token != my }
+            let got = Chats.read(cat, stop: stop)
+            if stop() { return }
+            let codex: [String: String] = Chats.codexNames()
+            // the chats themselves first, since theirs are the names you check
+            guard let first = PileModel.names(got.rows, [.chats], codex, stop) else { return }
+            DispatchQueue.main.async {
+                guard let self = self, self.token == my else { return }
+                PileModel.set(first)
+                if self.order.isEmpty {
+                    let skip: [String] = Custom.skip
+                    self.keptFirst = Set(got.rows.compactMap { $0.path }.filter { Custom.isSkipped($0, skip) })
+                    self.order = Pile.allCases.sorted { PileModel.sum(got.rows, $0) > PileModel.sum(got.rows, $1) }
+                }
+                self.live = got.live
+                self.rows = got.rows
+            }
+            guard let rest = PileModel.names(got.rows, [.helpers, .extras], codex, stop) else { return }
+            DispatchQueue.main.async {
+                guard let self = self, self.token == my else { return }
+                PileModel.set(rest)
+                self.objectWillChange.send()
+            }
+        }
+    }
+    func close() { token += 1 }
+
+    static func sum(_ rows: [ChatRow], _ p: Pile) -> Int64 { rows.filter { $0.pile == p }.reduce(Int64(0)) { $0 + $1.old } }
+    private static func names(_ rows: [ChatRow], _ piles: [Pile], _ codex: [String: String], _ stop: () -> Bool) -> [(ChatRow, String, String)]? {
+        var out: [(ChatRow, String, String)] = []
+        for p in piles {
+            for r in rows.filter({ $0.pile == p }).prefix(most) {
+                if stop() { return nil }
+                let n = Chats.nameOf(r, codex: codex)
+                out.append((r, n.title, n.place))
+            }
+        }
+        return out
+    }
+    private static func set(_ named: [(ChatRow, String, String)]) {
+        for (r, title, place) in named { r.title = title; r.place = place }
+    }
+
+    // biggest first; the ones you had kept come after the rest
+    func list(_ p: Pile) -> [ChatRow] {
+        let mine: [ChatRow] = (rows ?? []).filter { $0.pile == p }
+        func early(_ r: ChatRow) -> Bool { !keptFirst.contains(r.path ?? "") }
+        return mine.filter { early($0) } + mine.filter { !early($0) }
+    }
+}
+
+struct PileList: View {
+    @EnvironmentObject var state: AppState
+    let cat: Cat
+    @StateObject private var model = PileModel()
+    @State private var skip: [String] = []
+
+    var body: some View {
+        let piles: [Pile] = model.order.filter { !model.list($0).isEmpty }
+        VStack(alignment: .leading, spacing: 0) {
+            ListBar(cat: cat, text: barText, hint: !cat.included && piles.count > 1 ? "biggest first" : "")
+            if model.rows == nil {
+                note("Reading your chats' names\u{2026}")
+            } else {
+                ForEach(piles, id: \.self) { p in pile(p) }
+                if piles.isEmpty { note("Nothing here is old enough to clean.") }
+                if model.live > 0 && cat.ageMinutes > 0 { note(liveText) }
+            }
+        }
+        .padding(.bottom, 12)
+        .onAppear { skip = Custom.skip; model.read(cat) }
+        .onDisappear { model.close() }
+        .onChange(of: cat.ageMinutes) { _ in model.read(current) }
+        .onChange(of: state.cleanDone) { done in if done { model.read(current) } }
+    }
+
+    var current: Cat { state.cats.first { $0.id == cat.id } ?? cat }
+    var barText: String {
+        if cat.checked { return "Untick what should always stay" }
+        if !cat.partial { return "Tick what to delete" }
+        return cat.pickBytes < 0 ? "Measuring\u{2026}" : Engine.fmt(cat.pickBytes) + " ticked"
+    }
+    var liveText: String {
+        "\(model.live) chat" + (model.live == 1 ? "" : "s") + " used in the last " + Engine.fmtAge(cat.ageMinutes) + (model.live == 1 ? " stays." : " stay.")
+    }
+    func note(_ t: String) -> some View {
+        Text(t).font(Theme.sans(11.5)).foregroundColor(Theme.soft).padding(.vertical, 8)
+    }
+
+    func isKept(_ r: ChatRow) -> Bool { r.path.map { Custom.isSkipped($0, skip) } ?? false }
+    func pileOn(_ p: Pile) -> Bool { cat.checked || cat.picks.contains(Chats.token(p)) }
+    func rowOn(_ r: ChatRow) -> Bool { !isKept(r) && (pileOn(r.pile) || (r.path.map { cat.picks.contains($0) } ?? false)) }
+
+    @ViewBuilder
+    func pile(_ p: Pile) -> some View {
+        let mine: [ChatRow] = model.list(p)
+        let going: [ChatRow] = mine.filter { !isKept($0) }
+        let isOn: Bool = pileOn(p)
+        let part: Bool = isOn ? going.count < mine.count : mine.contains { rowOn($0) }
+        PileHead(pile: p, count: going.count, size: PileModel.sum(going, p), on: isOn && !part && !going.isEmpty, part: part && !going.isEmpty,
+                 opened: model.open.contains(p), tick: { tapPile(p) }, fold: { fold(p) })
+        if model.open.contains(p) {
+            let full: Bool = model.all.contains(p)
+            let show: Int = min(mine.count, full ? PileModel.most : 5)
+            ForEach(Array(mine.prefix(show))) { r in
+                PileRow(title: r.title ?? "\u{2026}", sub: sub(r), size: Engine.fmt(r.old), on: rowOn(r), dim: isKept(r), box: hasBox(r)) { tapRow(r) }
+            }
+            if mine.count > show {
+                if full { note("+ \(mine.count - show) smaller ones").padding(.leading, 53) }
+                else { LinkKey(text: moreText(mine, show), size: 11.5) { model.all.insert(p) }.padding(.leading, 53).frame(height: 32) }
             }
         }
     }
 
-    func list(_ dir: String, sub: String?) -> [Entry] {
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey, .totalFileAllocatedSizeKey, .fileSizeKey, .contentModificationDateKey, .creationDateKey, .addedToDirectoryDateKey]
-        let items = (try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: dir), includingPropertiesForKeys: keys)) ?? []
-        var dirs: [Entry] = [], files: [Entry] = []
-        for u in items {
-            guard let v = try? u.resourceValues(forKeys: Set(keys)), v.isSymbolicLink != true else { continue }
-            if v.isDirectory == true {
-                if topOnly || exclude.contains(u.lastPathComponent) { continue }
-                dirs.append(Entry(id: u.path, name: u.lastPathComponent, dir: true, size: 0, sub: sub))
-            } else {
-                if let x = exts, !x.contains(u.pathExtension.lowercased()) { continue }
-                files.append(Entry(id: u.path, name: u.lastPathComponent, dir: false, size: Int64(v.totalFileAllocatedSize ?? v.fileSize ?? 0), modified: Engine.ageDate(v), sub: sub))
+    func fold(_ p: Pile) { if model.open.contains(p) { model.open.remove(p) } else { model.open.insert(p) } }
+    func moreText(_ mine: [ChatRow], _ show: Int) -> String {
+        if mine.count > PileModel.most { return "Show the biggest \(PileModel.most)" }
+        let held: Int = mine.dropFirst(show).filter { isKept($0) }.count
+        return "Show all \(mine.count)" + (held > 0 ? ", with \(held) you chose to keep" : "")
+    }
+    // a folder around it is kept: that decides, so it has no box of its own
+    func hasBox(_ r: ChatRow) -> Bool {
+        guard let p = r.path else { return false }
+        return !isKept(r) || skip.contains(p)
+    }
+    func sub(_ r: ChatRow) -> String {
+        var s = ""
+        if isKept(r) { s = hasBox(r) ? "Kept by you  ·  " : "You kept its whole folder  ·  " }
+        return s + (r.place ?? "Claude Code") + "  ·  used " + FolderSummary.ago(r.used)
+    }
+
+    func tapPile(_ p: Pile) {
+        guard let i = state.cats.firstIndex(where: { $0.id == cat.id }) else { return }
+        let t: String = Chats.token(p)
+        if state.cats[i].checked {   // the whole item was ticked: leave this pile out, keep the others
+            state.cats[i].checked = false
+            state.cats[i].picks = Set(Pile.allCases.filter { $0 != p && !model.list($0).isEmpty }.map { Chats.token($0) })
+        } else if state.cats[i].picks.contains(t) {
+            state.cats[i].picks.remove(t)
+        } else {
+            let own: Set<String> = Set(model.list(p).compactMap { $0.path })
+            state.cats[i].picks.subtract(own)
+            state.cats[i].picks.insert(t)
+        }
+        state.picksChanged(cat.id)
+    }
+
+    func tapRow(_ r: ChatRow) {
+        guard let p = r.path, hasBox(r), let i = state.cats.firstIndex(where: { $0.id == cat.id }) else { return }
+        if isKept(r) || pileOn(r.pile) {   // in a ticked pile, unticking one keeps it for good; ticking it again undoes that
+            Custom.setSkipped(p, !isKept(r))
+            skip = Custom.skip
+        } else if state.cats[i].picks.contains(p) {
+            state.cats[i].picks.remove(p)
+        } else {
+            state.cats[i].picks.insert(p)
+        }
+        state.picksChanged(cat.id)
+    }
+}
+
+struct PileHead: View {
+    let pile: Pile
+    let count: Int
+    let size: Int64
+    let on: Bool
+    let part: Bool
+    let opened: Bool
+    let tick: () -> Void
+    let fold: () -> Void
+    var name: String {
+        switch pile {
+        case .helpers: return "Logs AI helpers made while working"
+        case .extras: return "Undo history and saved results"
+        case .chats: return "\(count) old chat" + (count == 1 ? "" : "s")
+        }
+    }
+    var lose: String {
+        switch pile {
+        case .helpers: return "Your chats stay. You'll hardly ever need these."
+        case .extras: return "Your chats stay. You lose undo for old AI edits."
+        case .chats: return "Once deleted, you can't reopen these."
+        }
+    }
+    var body: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Button(action: tick) { Check(on: on, partial: part).contentShape(Rectangle()) }.buttonStyle(.plain)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).font(Theme.semi(13.5)).foregroundColor(Theme.ink).lineLimit(1)
+                Text(lose).font(Theme.sans(11)).foregroundColor(pile == .chats ? Theme.orangeDeep : Theme.soft).lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            Text(Engine.fmt(size)).font(Theme.semi(13.5)).foregroundColor(Theme.ink).fixedSize()
+            Chevron(color: Theme.soft).rotationEffect(.degrees(opened ? 90 : 0))
+        }
+        .frame(height: 48)
+        .overlay(Rectangle().fill(Theme.line).frame(height: 1), alignment: .bottom)
+        .contentShape(Rectangle())
+        .onTapGesture { fold() }
+    }
+}
+
+struct PileRow: View {
+    let title: String
+    let sub: String
+    let size: String
+    let on: Bool
+    let dim: Bool
+    let box: Bool
+    let tick: () -> Void
+    var body: some View {
+        HStack(alignment: .center, spacing: 10) {
+            Button(action: tick) { Check(on: on).contentShape(Rectangle()) }.buttonStyle(.plain).opacity(box ? 1 : 0).disabled(!box)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                    Text(title).lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(size).fixedSize()
+                }
+                .font(Theme.semi(12.5)).foregroundColor(dim ? Theme.soft : Theme.ink)
+                Text(sub).font(Theme.sans(11)).foregroundColor(Theme.soft).lineLimit(1)
             }
         }
-        return dirs.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending } + files.sorted { $0.size > $1.size }
+        .padding(.leading, 29).frame(height: 43)
+        .overlay(Rectangle().fill(Theme.line).frame(height: 1).padding(.leading, 29), alignment: .bottom)
+        .contentShape(Rectangle())
+        .onTapGesture { if box { tick() } }
+    }
+}
+
+// What's in the Trash: only to look at. Putting a file back is Finder's job.
+struct BinList: View {
+    @EnvironmentObject var state: AppState
+    let dir: String
+    @State private var items: [BinItem] = []
+    @State private var ready = false
+    @State private var denied = false
+    @State private var all = false
+
+    var body: some View {
+        let show: Int = all ? min(items.count, 300) : items.count <= 14 ? items.count : 12
+        let left: ArraySlice<BinItem> = items.dropFirst(show)
+        let rest: String = Engine.fmt(left.reduce(Int64(0)) { $0 + $1.size })
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("What's in it").font(Theme.bold(13)).foregroundColor(Theme.ink)
+                Text(items.count > 1 ? "biggest first" : "").font(Theme.sans(11)).foregroundColor(Theme.soft)
+                Spacer(minLength: 4)
+                LinkKey(text: "Open to restore") { NSWorkspace.shared.open(URL(fileURLWithPath: dir)) }
+            }
+            .padding(.vertical, 7)
+            .overlay(Rectangle().fill(Theme.line).frame(height: 1), alignment: .bottom)
+            if !ready { note("looking inside\u{2026}") }
+            else if denied { note("macOS won't let Space Hunter look inside. To allow it, turn on Full Disk Access for Space Hunter in your Mac's privacy settings.") }
+            else if items.isEmpty { note("Your Trash is empty.") }
+            ForEach(Array(items.prefix(show))) { i in BinRow(item: i) }
+            if !left.isEmpty && all { note("+ \(left.count) more, \(rest)") }
+            else if !left.isEmpty { LinkKey(text: "Show the other \(left.count), \(rest)", size: 11.5) { all = true }.frame(height: 32) }
+        }
+        .padding(.bottom, 12)
+        .onAppear { load() }
+        .onChange(of: state.cleanDone) { done in if done { load() } }
+    }
+
+    func note(_ t: String) -> some View {
+        Text(t).font(Theme.sans(11.5)).foregroundColor(Theme.soft).fixedSize(horizontal: false, vertical: true).padding(.vertical, 9)
+    }
+
+    func load() {
+        let d: String = dir
+        DispatchQueue.global(qos: .userInitiated).async {
+            let got: [BinItem]? = Bin.read(d)
+            DispatchQueue.main.async { items = got ?? []; denied = got == nil; ready = true }
+        }
+    }
+}
+
+struct BinRow: View {
+    let item: BinItem
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                Text(item.name).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                Text(item.size < 1024 ? "under 1 KB" : Engine.fmt(item.size)).fixedSize()
+            }
+            .font(Theme.semi(12.5)).foregroundColor(Theme.ink)
+            Text(sub).font(Theme.sans(11)).foregroundColor(Theme.soft).lineLimit(1)
+        }
+        .frame(height: 43)
+        .overlay(Rectangle().fill(Theme.line).frame(height: 1), alignment: .bottom)
+    }
+    var sub: String {
+        var s: [String] = item.dir ? ["Folder"] : []
+        if let d = item.added { s.append((item.dir ? "deleted " : "Deleted ") + FolderSummary.ago(d)) }
+        return s.joined(separator: "  ·  ")
     }
 }
 
@@ -3765,6 +5453,45 @@ enum FolderSummary {
         ("code", ["swift", "js", "ts", "tsx", "jsx", "py", "java", "c", "cpp", "h", "go", "rs", "kt", "html", "css", "json", "ipynb", "m", "cs"]),
     ]
 
+    static let kindOf: [String: String] = {
+        var k: [String: String] = [:]
+        for (name, exts) in kinds { for e in exts { k[e] = name } }
+        return k
+    }()
+
+    // What a folder holds, in a few words: "Mostly images and code"
+    struct Tally {
+        private var bytes: [String: Int64] = [:]
+        private var total: Int64 = 0
+        private var project = false
+        static let short: [String: String] = ["photos and images": "images", "music and audio": "audio", "archives and installers": "installers or zips"]
+
+        mutating func add(_ name: String, _ size: Int64, near: Bool) {
+            let ext: String = (name as NSString).pathExtension.lowercased()
+            let k: String = FolderSummary.kindOf[ext] ?? ""
+            bytes[k, default: 0] += size
+            total += size
+            if near && (["package.json", "Cargo.toml", "pyproject.toml"].contains(name) || ext == "sln") { project = true }
+        }
+
+        func say() -> String? {
+            if bytes.isEmpty { return nil }
+            let words: String = mix()
+            if !project { return words }
+            return words == "code" ? "code project" : "code project, " + words
+        }
+        private func mix() -> String {
+            func share(_ b: Int64) -> Int64 { b * 100 / max(1, total) }
+            var top: [(name: String, part: Int64)] = []
+            for (k, b) in bytes where !k.isEmpty && share(b) >= 15 { top.append((name: Tally.short[k] ?? k, part: share(b))) }
+            top.sort { $0.part > $1.part }
+            guard let first = top.first else { return bytes.count == 1 && bytes[""] != nil ? "other files" : "mixed files" }
+            if first.part >= 85 { return first.name }
+            if top.count > 1 && first.part + top[1].part >= 85 { return first.name + " and " + top[1].name }
+            return first.part > 50 ? "mostly " + first.name : first.name + " and other files"
+        }
+    }
+
     static func describe(_ root: String) -> String {
         var isDir: ObjCBool = false
         if FileManager.default.fileExists(atPath: root, isDirectory: &isDir), !isDir.boolValue {
@@ -3773,8 +5500,6 @@ enum FolderSummary {
             let e = (root as NSString).pathExtension.uppercased()
             return "A single file: " + (e.isEmpty ? "" : "a \(e) file of ") + Engine.fmt(size) + ", last changed " + ago(t) + "."
         }
-        var kindOf: [String: String] = [:]
-        for (k, exts) in kinds { for e in exts { kindOf[e] = k } }
         var bytes: [String: Int64] = [:], files: [String: Int64] = [:]
         var total: Int64 = 0, count: Int64 = 0, old30: Int64 = 0, old365: Int64 = 0
         var newest = Date.distantPast
@@ -3822,8 +5547,9 @@ enum FolderSummary {
     static func ago(_ t: Date) -> String {
         let h = Date().timeIntervalSince(t) / 3600
         if h < 1 { return "within the last hour" }
-        if h < 24 { return "\(Int(h)) hours ago" }
+        if h < 24 { return Int(h) == 1 ? "an hour ago" : "\(Int(h)) hours ago" }
         let d = h / 24
+        if d < 2 { return "a day ago" }
         if d < 60 { return "\(Int(d)) days ago" }
         if d < 730 { return "\(Int(d / 30)) months ago" }
         return "\(Int(d / 365)) years ago"
@@ -3883,11 +5609,265 @@ struct FileRows: View {
     }
     func kind(_ n: String) -> String { let e = (n as NSString).pathExtension.uppercased(); return e.isEmpty ? "file" : e + " file" }
     func load() {
+        let p: String = path
+        DispatchQueue.global(qos: .userInitiated).async {
+            let found = FileRows.list(p)
+            DispatchQueue.main.async { files = found }
+        }
+    }
+    static func list(_ path: String) -> [(name: String, path: String, size: Int64)] {
         let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .totalFileAllocatedSizeKey, .fileSizeKey]
         let items = (try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: path), includingPropertiesForKeys: keys)) ?? []
-        files = items.compactMap { u in
-            guard let v = try? u.resourceValues(forKeys: Set(keys)), v.isRegularFile == true, v.isSymbolicLink != true else { return nil }
-            return (u.lastPathComponent, u.path, Int64(v.totalFileAllocatedSize ?? v.fileSize ?? 0))
-        }.sorted { $0.size > $1.size }
+        var out: [(name: String, path: String, size: Int64)] = []
+        for u in items {
+            guard let v = try? u.resourceValues(forKeys: Set(keys)), v.isRegularFile == true, v.isSymbolicLink != true else { continue }
+            out.append((name: u.lastPathComponent, path: u.path, size: Int64(v.totalFileAllocatedSize ?? v.fileSize ?? 0)))
+        }
+        return out.sorted { $0.size > $1.size }
+    }
+}
+
+// MARK: - Test hooks (never used in normal runs)
+
+enum TestRun {
+    static func has(_ name: String) -> Bool { CommandLine.arguments.contains(name) }
+    static func value(_ name: String) -> String? {
+        let a: [String] = CommandLine.arguments
+        guard a.contains("--test-run"), let i = a.firstIndex(of: name), i + 1 < a.count else { return nil }
+        return a[i + 1]
+    }
+    static func number(_ name: String) -> Int? { value(name).flatMap { Int($0) } }
+
+    // Made-up files for screenshots and for --test-logic, in a throwaway folder only.
+    static func newHome() -> String {
+        let tmp: String = Paths.plain(FileManager.default.temporaryDirectory.path)
+        let dir: String = tmp + "/SpaceHunterTest-" + UUID().uuidString
+        try? FileManager.default.createDirectory(atPath: dir + "/tmp", withIntermediateDirectories: true)
+        TestHome.dir = dir
+        TestHome.changedDatesOnly = true
+        return dir
+    }
+
+    static func put(_ path: String, _ size: Int, days: Double, text: String? = nil) {
+        let fm = FileManager.default
+        try? fm.createDirectory(atPath: Paths.parent(path), withIntermediateDirectories: true)
+        let big: Bool = text == nil && size > 1_048_576
+        _ = fm.createFile(atPath: path, contents: text.map { Data($0.utf8) } ?? Data(repeating: 0x20, count: big ? 1 : size))
+        if big {   // room set aside without writing it, so a big example costs no time
+            let fd: Int32 = open(path, O_RDWR)
+            if fd >= 0 {
+                var room = fstore_t(fst_flags: UInt32(F_ALLOCATEALL), fst_posmode: Int32(F_PEOFPOSMODE), fst_offset: 0, fst_length: off_t(size), fst_bytesalloc: 0)
+                _ = fcntl(fd, F_PREALLOCATE, &room)
+                _ = ftruncate(fd, off_t(size))
+                _ = close(fd)
+            }
+        }
+        age(path, days)
+    }
+    static func age(_ path: String, _ days: Double) {
+        let d = Date().addingTimeInterval(-days * 86400)
+        try? FileManager.default.setAttributes([.creationDate: d, .modificationDate: d], ofItemAtPath: path)
+    }
+
+    static let chatA = "11111111-1111-4111-8111-111111111111", chatB = "22222222-2222-4222-8222-222222222222"
+
+    static func example() {
+        let h: String = newHome()
+        let mb = 1_048_576
+        put(h + "/tmp/playwright-artifacts-x1/trace.zip", 60 * mb, days: 3)
+        put(h + "/tmp/render/frame.png", 24 * mb, days: 2)
+        put(h + "/tmp/render/new.png", 2 * mb, days: 0)
+        put(h + "/tmp/invoice.pdf", 3 * mb, days: 9)
+        for i in 1...12 { put(h + "/tmp/tmpab12cd\(i).tmp", i * mb / 2, days: 4) }
+        put(h + "/Library/Caches/com.example.player/data.bin", 90 * mb, days: 1)
+        put(h + "/.cache/huggingface/hub/models--example--small-model/blobs/weights.bin", 300 * mb, days: 40)
+        let vm: String = h + "/Library/Application Support/Claude/vm_bundles/claudevm.bundle"
+        put(vm + "/rootfs.img", 400 * mb, days: 30)
+        put(vm + "/sessiondata.img", 80 * mb, days: 12)
+        let p: String = h + "/.claude/projects/-Users-me-garden-planner"
+        put(p + "/" + chatA + ".jsonl", 0, days: 40, text: "{\"cwd\":\"/Users/me/garden-planner\"}\n{\"customTitle\":\"Plan the garden beds\"}\n")
+        put(p + "/" + chatB + ".jsonl", 0, days: 60, text: "{\"cwd\":\"/Users/me/garden-planner\"}\n{\"aiTitle\":\"Fix the watering timer\"}\n")
+        put(p + "/" + chatA + "/subagents/agent-1.jsonl", 40 * mb, days: 40)
+        put(p + "/" + chatB + "/tool-results/out.txt", 12 * mb, days: 60)
+        put(h + "/Library/Application Support/Claude/scratch-workspaces/one/two/scratch-2026-01-02-ab12/report/page.html", 5 * mb, days: 50)
+        put(h + "/Downloads/old-installer.dmg", 120 * mb, days: 90)
+        put(h + "/.Trash/holiday-video.mov", 210 * mb, days: 1)
+        put(h + "/.Trash/old project/model.stl", 30 * mb, days: 6)
+        age(h + "/.Trash/old project", 6)
+        for f in ["/tmp/playwright-artifacts-x1", "/tmp/render"] { age(h + f, 3) }
+    }
+}
+
+// --test-logic: checks the cleaning rules on made-up files in a throwaway folder, then removes that folder.
+enum LogicTest {
+    private static var failed = 0
+    private static func check(_ ok: Bool, _ what: String) {
+        print((ok ? "ok    " : "FAIL  ") + what)
+        if !ok { failed += 1 }
+    }
+    private static func item(_ id: String, _ roots: [String], age: Int = 0) -> Cat {
+        Cat(id: id, name: id, level: .review, kind: .contents, roots: roots.map { URL(fileURLWithPath: $0) },
+            defaultAge: age, ageMinutes: age, lastAge: age, checked: true)
+    }
+    private static func exists(_ p: String) -> Bool { FileManager.default.fileExists(atPath: p) }
+    private static func measured(_ c: Cat) -> Counter {
+        let n = Counter()
+        if c.partial { Engine.processPicks(c, delete: false, toTrash: false, cnt: n) } else { Engine.process(c, delete: false, toTrash: false, cnt: n) }
+        return n
+    }
+    private static func clean(_ c: Cat) { Engine.process(c, delete: true, toTrash: false, cnt: Counter()) }
+
+    static func run() -> Int32 {
+        let h: String = TestRun.newHome()
+        guard h.contains("/SpaceHunterTest-"), Paths.plain(Engine.home.path) == h else { print("FAIL  the test folder isn't in use"); return 1 }
+        defer { try? FileManager.default.removeItem(atPath: h) }
+        keeps(h); picks(h); temp(h); roots(h); disks(h); chats(h); moved(h); bin(h)
+        print(failed == 0 ? "LOGIC OK" : "LOGIC FAILED: \(failed)")
+        return failed == 0 ? 0 : 1
+    }
+
+    private static func keeps(_ h: String) {
+        let d: String = h + "/Library/Caches/keeps"
+        for f in ["a.bin", "b.bin", "c.bin", "in/d.bin", "in/e.bin"] { TestRun.put(d + "/" + f, 4096, days: 3) }
+        Custom.setSkipped(d + "/a.bin", true)
+        Keep.add(d + "/in")
+        let sel: [Cat] = AppState.freeze([item("keeps", [d])])   // you confirm: what's kept now is kept for this clean
+        Custom.setSkipped(d + "/a.bin", false)
+        Keep.remove(d + "/in")
+        Custom.setSkipped(d + "/b.bin", true)
+        check(measured(sel[0]).files == 1, "kept files aren't counted")
+        clean(sel[0])
+        check(exists(d + "/a.bin"), "a file kept when you confirmed stays, though unkept since")
+        check(exists(d + "/in/d.bin"), "a protected folder at the confirm stays, though unprotected since")
+        check(exists(d + "/b.bin"), "a file kept after the confirm stays too")
+        check(!exists(d + "/c.bin"), "the rest is cleaned")
+        Custom.setSkipped(d + "/b.bin", false)
+    }
+
+    private static func picks(_ h: String) {
+        let d: String = h + "/Library/Caches/picks"
+        for f in ["x/1.bin", "x/2.bin", "x/3.bin", "y.bin"] { TestRun.put(d + "/" + f, 4096, days: 3) }
+        var c: Cat = item("picks", [d])
+        c.checked = false; c.picks = [d + "/x"]
+        Custom.setSkipped(d + "/x/1.bin", true)
+        check(measured(c).files == 2, "a kept file inside a ticked folder isn't counted")
+        clean(c)
+        check(exists(d + "/x/1.bin") && !exists(d + "/x/2.bin") && exists(d + "/y.bin"), "a ticked folder goes without the kept file, and nothing else goes")
+        Custom.setSkipped(d + "/x/1.bin", false)
+
+        TestRun.put(d + "/x/2.bin", 4096, days: 3)
+        let up = InsideEntry(path: d + "/x", dir: true, depth: 0, up: nil)
+        up.kids = InsideEntry.list(d + "/x", c, depth: 1, up: up)
+        let rules = InsideRules(cat: c, roots: [d], skip: [], tops: [:])
+        if let one = up.kids?.first(where: { $0.name == "1.bin" }) {
+            check(rules.canLeave(one) && rules.leave(one) == [d + "/x/2.bin"] && up.dir, "unticking one file in a ticked folder leaves ticks on the others")
+        } else { check(false, "the folder's files are listed") }
+    }
+
+    private static func temp(_ h: String) {
+        let d: String = h + "/tmp"
+        let own: [String] = ["bill.pdf", "notes.TXT", "clip.webm", "old.wmv", "film.mpg", "photo.jpg"]
+        for f in own + ["junk.tmp", "sub/copy.pdf"] { TestRun.put(d + "/" + f, 4096, days: 3) }
+        var c: Cat = item("temp", [d])
+        c.ownFilesStay = true
+        check(measured(c).files == 2, "your own files loose in the temporary folder aren't counted")
+        clean(c)
+        check(own.allSatisfy { exists(d + "/" + $0) }, "your own files loose in the temporary folder stay")
+        check(!exists(d + "/junk.tmp") && !exists(d + "/sub/copy.pdf"), "the rest of the temporary folder is cleaned")
+        c.titles = ["pip-build-*|Python installer leftovers", "npm-#-*|npm leftovers"].compactMap { TitleRule($0) }
+        check(c.titleFor("pip-build-x") != nil && c.titleFor("npm-12-ab") != nil && c.titleFor("npm-x-ab") == nil, "known folders get their plain titles")
+    }
+
+    private static func roots(_ h: String) {
+        let doc: String = h + "/Documents/work", real: String = h + "/Library/Caches/real", link: String = h + "/Library/Caches/linked"
+        TestRun.put(doc + "/thesis.bin", 4096, days: 3)
+        TestRun.put(real + "/a.bin", 4096, days: 3)
+        try? FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: real)
+        for (d, f, what) in [(doc, "thesis.bin", "a folder in Documents"), (link, "a.bin", "a linked folder")] {
+            var c: Cat = item("roots", [d])
+            check(Engine.liveRoots(c).isEmpty && measured(c).files == 0, what + " is neither listed nor counted")
+            clean(c)
+            c.checked = false; c.picks = [d + "/" + f]
+            check(measured(c).files == 0, what + " can't be picked")
+            clean(c)
+            c.byChat = true
+            check(Chats.read(c, stop: { false }).rows.isEmpty, what + " isn't read as chats")
+            check(exists(d + "/" + f), what + " stays")
+        }
+    }
+
+    private static func disks(_ h: String) {
+        let d: String = h + "/Library/Caches/disks"
+        for i in 1...5 { TestRun.put(d + "/\(i).bin", i * 8192, days: 3) }
+        let n: Counter = measured(item("disks", [d]))
+        check(n.bytes > 0 && n.on.values.reduce(Int64(0), +) == n.bytes, "the disks' parts add up to the total")
+        check(!Disks.onNetwork(h), "this folder isn't on a network")
+
+        let gb: Int64 = 1_073_741_824
+        var c: Cat = item("many", [d])
+        c.bytes = 9 * gb; c.on = [Disks.system: gb, 7: 8 * gb]
+        let two: [DriveInfo] = [DriveInfo(id: Disks.system, name: "Mac", free: 30 * gb, total: 500 * gb, removable: false),
+                                DriveInfo(id: 7, name: "Work", free: 612 * gb, total: 900 * gb, removable: true),
+                                DriveInfo(id: 8, name: "Stick", free: gb, total: 8 * gb, removable: true)]
+        let lines: [DiskLine] = DiskLine.arrange(two, [c], busy: false)
+        check(lines.map { $0.name } == ["Mac", "Work"], "a removable disk shows only when something on it is listed")
+        check(lines.count == 2 && lines[1].says(scanning: false) == "612 GB free  \u{2192}  about 620 GB after cleaning", "a disk says what it will have after cleaning")
+        var many: [DriveInfo] = [two[0]]
+        for i in 1...8 { many.append(DriveInfo(id: Int32(20 + i), name: "Disk\(i)", free: gb, total: 2 * gb, removable: false)) }
+        c.on = [28: 9 * gb]
+        let part: [DiskLine] = DiskLine.arrange(many, [c], busy: false)
+        check(part.count == 6 && part[0].id == Disks.system && part[5].more == 4 && part.contains { $0.id == 28 }, "past six disks, the ones with most to clean and the rest in one line")
+    }
+
+    private static func chats(_ h: String) {
+        let p: String = h + "/.claude/projects/-Users-me-app"
+        let a: String = p + "/" + TestRun.chatA, b: String = p + "/" + TestRun.chatB
+        TestRun.put(a + ".jsonl", 0, days: 40, text: "{\"cwd\":\"/Users/me/app\"}\n{\"customTitle\":\"Old \\\"name\\\"\"}\n{\"customTitle\":\"Garden\"}\n")
+        TestRun.put(b + ".jsonl", 0, days: 1, text: "{\"type\":\"user\",\"message\":{\"content\":\"Fix it\"}}\n")
+        TestRun.put(a + "/subagents/agent.jsonl", 4096, days: 40)
+        TestRun.put(b + "/subagents/agent.jsonl", 4096, days: 1)
+        TestRun.put(b + "/custom-title.json", 0, days: 40, text: "{\"customTitle\":\"Named\"}")
+        TestRun.put(a + "/tool-results/out.txt", 4096, days: 40)
+        check(Chats.of(a + ".jsonl") == .chats && Chats.of(a + "/subagents/agent.jsonl") == .helpers && Chats.of(a + "/tool-results/out.txt") == .extras, "chat files go to the right piles")
+        var c: Cat = item("transcripts", [h + "/.claude/projects"], age: 14 * Engine.day)
+        c.byChat = true
+        let got = Chats.read(c, stop: { false })
+        check(got.live == 1 && got.rows.count == 3, "one chat is in use, three old rows are listed")
+        check(Chats.named(a + ".jsonl")?.title == "Garden" && Chats.named(b + ".jsonl")?.title == "Named", "chats have their names")
+        c.checked = false
+        c.picks = [a + "/subagents"]
+        check(Chats.pickName(c) == "AI chats: AI helpers' logs from 1 chat", "one picked log is named as a log, not a chat")
+        c.picks = [Chats.token(.helpers)]
+        clean(c)
+        check(!exists(a + "/subagents/agent.jsonl") && exists(b + "/subagents/agent.jsonl"), "a ticked pile goes, except what's new")
+        check(exists(a + ".jsonl") && exists(a + "/tool-results/out.txt"), "the other piles stay")
+        c.checked = true; c.picks = []
+        clean(c)
+        check(!exists(a + ".jsonl") && exists(b + ".jsonl") && exists(b + "/custom-title.json"), "a live chat and its name stay")
+    }
+
+    private static func moved(_ h: String) {
+        let box: String = h + "/ai-things", cfg: String = box + "/claude"
+        TestRun.put(cfg + "/projects/-Users-me-app/" + TestRun.chatA + ".jsonl", 4096, days: 40)
+        TestRun.put(cfg + "/settings.json", 4096, days: 40)
+        setenv("CLAUDE_CONFIG_DIR", cfg, 1)
+        TestRun.put(h + "/mine/projects/My thesis/a.txt", 4096, days: 40)
+        Moved.reset()
+        check(Moved.of("CLAUDE") == cfg, "a moved Claude folder is found")
+        check(Chats.of(cfg + "/projects/-Users-me-app/" + TestRun.chatA + ".jsonl") == .chats, "chats in it are chats")
+        check(Engine.canAdd(cfg) != nil && Engine.canAdd(box) != nil && Engine.canAdd(cfg + "/projects") != nil, "a moved AI folder, what's in it and what holds it can't be added")
+        check(Engine.canAdd(h + "/mine") == nil, "another folder can be added")
+        setenv("CLAUDE_CONFIG_DIR", h + "/mine", 1); Moved.reset()
+        check(Moved.of("CLAUDE") == nil, "a folder that isn't Claude's is never taken for it")
+        unsetenv("CLAUDE_CONFIG_DIR"); Moved.reset()
+    }
+
+    private static func bin(_ h: String) {
+        let d: String = h + "/.Trash"
+        TestRun.put(d + "/small.txt", 4096, days: 2)
+        TestRun.put(d + "/folder/a.bin", 400_000, days: 2)
+        let got: [BinItem] = Bin.read(d) ?? []
+        check(got.map { $0.name } == ["folder", "small.txt"] && got[0].dir && got[0].size >= 400_000, "the Trash is listed, biggest first")
+        check(exists(d + "/small.txt") && exists(d + "/folder/a.bin"), "listing it changes nothing")
     }
 }

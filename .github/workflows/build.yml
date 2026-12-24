@@ -1,7 +1,7 @@
 name: Build
 
-# Every push builds both apps and tests the update signature check.
-# Pushing a version tag (v1.2.0) also publishes a GitHub Release with both apps, each signed with the release key.
+# Every push builds all three apps and tests the update signature check.
+# Pushing a version tag (v1.2.0) also publishes a GitHub Release with them, each signed with the release key.
 on:
   push:
     branches: ["**"]
@@ -33,14 +33,24 @@ jobs:
           printf x >> payload
           if "./$BIN" --test-verify payload payload.sig t.der; then echo "a tampered file was accepted"; exit 1; fi
           rm -f t.pem t.der payload payload.sig
-      - name: Launch it and take a screenshot
+      - name: Test what gets cleaned (throwaway folders)
+        working-directory: mac/build
+        run: '"./Space Hunter.app/Contents/MacOS/SpaceHunter" --test-logic'
+      - name: Launch it and take screenshots
         working-directory: mac
         run: |
-          open "build/Space Hunter.app" --args --test-run
-          sleep 12
-          screencapture -x build/screenshot-main.png || true
-          pgrep -lf SpaceHunter || (echo "App did not stay running" && exit 1)
-          pkill -f "Space Hunter.app" || true
+          shot() {   # name, then the app's arguments
+            name=$1; shift
+            open "build/Space Hunter.app" --args --test-run "$@"
+            sleep 12
+            screencapture -x "build/screenshot-$name.png" || true
+            pgrep -lf SpaceHunter || { echo "App did not stay running"; exit 1; }
+            pkill -f "Space Hunter.app" || true; sleep 2
+          }
+          shot main
+          shot temp --example --open temp --fold 1
+          shot chats --example --open transcripts
+          shot disks --example --disks 5 --tick trash --open risk
       - name: Zip the app
         working-directory: mac/build
         run: ditto -c -k --keepParent "Space Hunter.app" "SpaceHunter-mac.zip"

@@ -26,6 +26,7 @@ namespace SpaceHunter
         // real screen pixels, so overlapping panels and the tinted title bar are captured as they look
         public static void Snap(Form f, string path)
         {
+            if (f.WindowState == FormWindowState.Minimized) f.WindowState = FormWindowState.Normal;   // minimised meanwhile
             f.TopMost = true; f.Activate(); f.Refresh(); Application.DoEvents(); Thread.Sleep(250); Application.DoEvents();
             var b = f.Bounds;
             using (var bmp = new Bitmap(b.Width, b.Height)) { using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(b.Location, Point.Empty, b.Size); bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png); }
@@ -64,6 +65,13 @@ namespace SpaceHunter
             // does only this and the rest starts in Run.
             AppContext.SetSwitch("Switch.System.IO.UseLegacyPathHandling", false);
             AppContext.SetSwitch("Switch.System.IO.BlockLongPaths", false);
+            int h = Array.IndexOf(args, "--home");
+            if (h >= 0 && h + 1 < args.Length && Array.IndexOf(args, "--snapshot") >= 0)
+            {
+                string d = TestHome.Dir = args[h + 1];
+                Environment.SetEnvironmentVariable("USERPROFILE", d); Environment.SetEnvironmentVariable("LOCALAPPDATA", d + "\\AppData\\Local"); Environment.SetEnvironmentVariable("APPDATA", d + "\\AppData\\Roaming");
+                Environment.SetEnvironmentVariable("TEMP", d + "\\AppData\\Local\\Temp"); Environment.SetEnvironmentVariable("TMP", d + "\\AppData\\Local\\Temp");
+            }
             return Run(args);
         }
 
@@ -312,6 +320,10 @@ namespace SpaceHunter
             }
             if (Arg(args, "--age") != null) form.TestAge = int.Parse(Arg(args, "--age"));   // test hook: with --open, that item's age in minutes
             if (Arg(args, "--guide") != null) form.GuideAt = int.Parse(Arg(args, "--guide"));   // test hook: the guide at step N
+            if (snap != null && Arg(args, "--disks") != null) form.TestDisks = int.Parse(Arg(args, "--disks"));   // test hook: made-up extra disks, the Recycle Bin's files on D:
+            form.TestInto = Arg(args, "--into");   // test hook: go into this folder of the opened item first
+            form.TestPart = Arg(args, "--part");   // test hook: about or age, opened before the snapshot
+            if (Arg(args, "--settle") != null) form.Settle = int.Parse(Arg(args, "--settle"));   // test hook: with --snapshot, wait this many ms first
             if (Arg(args, "--pick") != null) form.PickPaths = Arg(args, "--pick").Split('|').ToList();
             if (Has(args, "--test-update-bar"))   // test hook: show the update bar with a made-up newer version
                 form.Shown += (s, e) => form.ShowUpdate(new Release { Version = new Version(Updater.Current.Major, Updater.Current.Minor + 1, 0), Tag = "test" });
