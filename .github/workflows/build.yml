@@ -41,25 +41,31 @@ jobs:
         run: |
           shot() {   # name, then the app's arguments
             name=$1; shift
-            open "build/Space Hunter.app" --args --test-run "$@"
-            sleep 12
+            open "build/Space Hunter.app" --args --test-run "$@" || echo "open failed: $?"
+            for i in $(seq 1 45); do pgrep -f "MacOS/SpaceHunter" >/dev/null && break; sleep 1; done
+            echo "$name: started after ${i}s"; sleep 14
             screencapture -x "build/screenshot-$name.png" || true
-            pgrep -lf SpaceHunter || { echo "App did not stay running: $name"; sleep 15; tail -n +2 ~/Library/Logs/DiagnosticReports/SpaceHunter*.ips | python3 -c '
-          import json,sys
-          r=json.load(sys.stdin); print(r.get("exception"), r.get("termination"), r.get("asi"))
-          for t in r["threads"]:
-              if t.get("triggered"):
-                  for f in t["frames"][:45]: print(r["usedImages"][f["imageIndex"]].get("name"), f.get("symbol"), f.get("sourceFile"), f.get("sourceLine"))'; exit 1; }
-            pkill -f "Space Hunter.app" || true; sleep 2
+            if ! pgrep -lf "MacOS/SpaceHunter"; then
+              echo "App did not stay running: $name"; bad=1
+              "build/Space Hunter.app/Contents/MacOS/SpaceHunter" --test-run "$@" > build/out.txt 2>&1 & p=$!
+              sleep 20; if kill -0 $p 2>/dev/null; then echo "started directly, it stays open"; kill $p; else r=0; wait $p || r=$?; echo "started directly, it ends with $r"; fi
+              tail -40 build/out.txt
+              for f in $(ls ~/Library/Logs/DiagnosticReports/*.ips /Library/Logs/DiagnosticReports/*.ips 2>/dev/null | grep -i hunter | head -1); do head -c 6000 "$f"; done
+              log show --last 2m --style compact --predicate 'process == "SpaceHunter" OR eventMessage CONTAINS "spacehunter"' 2>/dev/null | grep -iE "exit|crash|fatal|terminat|denied|error" | tail -30 || true
+            fi
+            pkill -f "MacOS/SpaceHunter" || true; sleep 2
           }
+          bad=0
           shot main
           shot temp --example --open temp --fold 1
           shot chats --example --open transcripts
           shot disks --example --disks 5 --tick trash --open risk
+          exit $bad
       - name: Zip the app
         working-directory: mac/build
         run: ditto -c -k --keepParent "Space Hunter.app" "SpaceHunter-mac.zip"
       - uses: actions/upload-artifact@v5
+        if: always()   # the pictures help when a step above fails
         with:
           name: SpaceHunter-mac
           path: |
