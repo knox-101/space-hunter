@@ -3,6 +3,18 @@
 All notable changes to Space Hunter. Versions follow [semantic versioning](https://semver.org): the last number is
 for fixes, the middle number is for new features, and the first number is for big changes.
 
+## 1.7.2 (2026-12-28)
+
+Your work never goes for good by accident.
+
+- **Temp cleans only known leftovers**, such as installer files, logs and unpacked packages. Anything else may be yours:
+  it stays until you tick it, and then goes to the Recycle Bin / Trash.
+- **Work goes to the Recycle Bin / Trash, in every item**, unless you choose otherwise. Only what comes back by itself
+  is deleted.
+- **Each row says how much stays**, and why.
+- **Tick all leaves the Recycle Bin / Trash alone.** Tick it yourself to empty it.
+- **If your Protected folders list can't be read, nothing is cleaned**, and the list is never overwritten.
+
 ## 1.7.1 (2026-12-24)
 
 - **Linux: Space Hunter reopens by itself after an update.** Before, the update installed but the app stayed closed.
