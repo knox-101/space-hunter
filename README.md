@@ -1,77 +1,67 @@
 # Space Hunter
 
-**Finds the folders silently filling your disk, explains each one, and clears the ones you pick after one
-confirmation.** Free for Windows 10/11 (Intel, AMD or ARM), macOS 11+ and Linux. No account, no tracking, a few MB at most.
+**A simple disk cleaner for everyday computers, and for people who build with AI agents.**
+Free, for Windows, Mac and Linux. No account, no tracking.
 
 ### [⬇ Download the latest version](https://github.com/knox-101/space-hunter/releases/latest)
 
-Windows: `SpaceHunter.exe` · Mac: `SpaceHunter-mac.zip` · Linux: `SpaceHunter-x86_64.AppImage` (or
-`nix run github:knox-101/space-hunter`) · first-run steps are on the download page.
-
-**On a Mac, move it to Applications before you open it.**
-
-1. Unzip `SpaceHunter-mac.zip` and drag **Space Hunter** into **Applications**.
-2. Open it from Applications. The first time, macOS refuses because the app isn't from the App Store. Go to
-   **System Settings → Privacy & Security** (on macOS 11–12: **System Preferences → Security & Privacy**) and click
-   **Open Anyway**. On macOS 11–14, right-click the app → **Open** also works.
-
-Opened straight from Downloads, macOS runs the app from a hidden read-only copy, and versions up to 1.6.2 then
-couldn't update ("doesn't have permission to save"). If that happened to you, download the latest version once by
-hand as above; it keeps your settings, and updates install by themselves after that.
-
 ![Space Hunter on Windows](docs/screenshots/windows-main.png)
 
-## What it does
+## Who it's for
 
-- **Shows every place separately**: temp files, Windows leftovers, browser and app caches, developer caches (npm,
-  pip, Gradle, Xcode…), AI tool leftovers (e.g. Claude Code and Codex history, downloaded models), old installers.
-  Only apps you actually have get a row.
-- **Sorts them by risk**: **Quick clean** (caches and leftovers that rebuild, ticked at start), **Big caches &
-  history** (big caches that download again, or old history) and **Deep clean** (old AI chats and workspaces, old
-  downloads, folders you added; these may include your work, so check each one first). The three sections sit on a
-  rail at the top, each with its size, what's in it, how much of it is ticked and a box to tick or untick the whole
-  section; each one opens with a single line on what to do with it.
-- **Explains each one**: click a row to see what the files are and what you'd lose. Things that fill up over time
-  (Temp, logs, Downloads) let you choose "only older than N" or "everything".
-- **Lists the files**, biggest first, before anything is deleted. Untick what should always stay, or tick only the
-  ones you want gone. In Temp, anything that isn't a known leftover may be yours: it stays until you tick it. Old AI
-  chats show by name, and the Recycle Bin / Trash shows what's in it.
-- **Counts every disk**: free space now and after cleaning, for each one.
-- **Asks before cleaning**. Caches and leftovers that come back by themselves are deleted. Anything that may be your
-  work goes to the **Recycle Bin / Trash** unless you choose otherwise. It shows each file as it goes; at the end your
-  drive appears as a ring, the space you freed crumbles out of it, and a short list says what went.
-  Cleaning runs in its own window, so you can keep looking around. On Linux, system folders such as downloaded
-  updates ask for your password once.
-- **Storage map**: see how your whole disk is split up, folder by folder, on any drive (about 10 seconds for a full
-  Windows drive), and add a cache folder to the cleanup list from there.
+**You just want your space back.** Open it and press **Clean**. Temp files, browser caches and other leftovers that
+rebuild are already ticked for you.
+
+**You build with AI agents.** Claude Code, Codex, Cowork and similar tools quietly fill your disk while you work. See
+their old chats, workspaces, downloaded models and virtual machines, each with its size, and pick what goes.
 
 ![Old AI chats, listed by name](docs/screenshots/windows-item-panel.png)
 
-![The Storage map](docs/screenshots/windows-space-map.png)
+## How it works
 
-The same app on Linux (and on Mac), with the same names, look and features:
+| Section | What's in it | |
+|---|---|---|
+| **Quick clean** | Leftovers that rebuild by themselves | Ticked for you |
+| **Big caches & history** | Big downloads you can get again, and old history | You choose |
+| **Deep clean** | Old AI chats, old downloads, folders you add | Check first: may include your work |
 
-![Space Hunter on Linux](docs/screenshots/linux-main.png)
+Click any item to see what it is, what you'd lose and the files inside. The **Storage map** shows what fills the rest
+of your disk, folder by folder.
 
-Light, dark, or follow the system: the three small keys at the top right. The first time you open it, a short
-guide walks through everything that matters, one part of the window at a time; the **?** key beside them shows it
-again. **Back to recommended** puts the ticks and ages back to the first-time setup and measures everything afresh.
+## Your work is safe
 
-## Safe by design
+- Nothing is cleaned until you confirm.
+- Anything that may be your work stays until you tick it, then goes to the **Recycle Bin / Trash** unless you choose
+  otherwise.
+- Files in use are skipped. Documents, Desktop, Pictures and folders you protect are never cleaned.
+- It works offline. It only goes online to check GitHub for a new version.
 
-- Files in use, or changed or added more recently than an item's age setting, are skipped, never forced. Photos you
-  copied or unzipped today count as new, whatever their own date.
-- Personal folders (Documents, Desktop, Pictures, OneDrive, `.ssh` and similar) are never cleaned. Folders you mark
-  as **protected** are never touched, and AI agents' memory folders are always skipped. AI tools' and editors' own
-  settings folders (`.claude`, `.codex`, `.vscode` and similar) can't be added to the cleanup list.
-- Its only network use is one check on GitHub for a new version when it opens. Updates install only if they're signed
-  with the project's key.
+## Install
 
-## More
+| | Download | Needs |
+|---|---|---|
+| **Windows** | `SpaceHunter.exe` | Windows 10 or 11 |
+| **Mac** | `SpaceHunter-mac.zip` | macOS 11 or newer |
+| **Linux** | `SpaceHunter-x86_64.AppImage`, or `nix run github:knox-101/space-hunter` | 64-bit Intel or AMD |
 
-- [Command line, updates and building from source](docs/advanced.md)
-- [Add an app to the cleanup list](CONTRIBUTING.md): no code needed, just an entry in a JSON file
-- [What changed in each version](CHANGELOG.md) · [Report a security problem](SECURITY.md)
+After that, updates are one click inside the app.
+
+<details>
+<summary><b>First time on a Mac</b></summary>
+
+1. Unzip `SpaceHunter-mac.zip` and drag **Space Hunter** into **Applications**.
+2. Open it. macOS refuses the first time, because the app isn't from the App Store.
+3. Go to **System Settings → Privacy & Security** (macOS 11 and 12: **System Preferences → Security & Privacy**) and
+   click **Open Anyway**.
+
+</details>
+
+## Learn more
+
+- [Everything it can clean, and how it decides](docs/advanced.md)
+- [Command line and building from source](docs/advanced.md#command-line-windows)
+- [Add an app to the cleanup list](CONTRIBUTING.md), no code needed
+- [What's new](CHANGELOG.md) · [Report a security problem](SECURITY.md)
 
 ## Licence
 

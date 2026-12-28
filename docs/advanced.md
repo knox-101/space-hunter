@@ -12,11 +12,27 @@ There are 43 items on Windows and 33 on Mac; the Mac has the macOS equivalents (
 copies, Xcode DerivedData, simulator caches, old iPhone and iPad backups, the Trash). Every clean is logged in
 `%LOCALAPPDATA%\SpaceHunter\log.txt` (Windows) or `~/Library/Application Support/SpaceHunter` (Mac).
 
+## How it decides
+
+- **Age**: things that fill up over time (Temp, logs, Downloads) let you choose "only older than N" or "everything".
+  Files changed or added more recently are skipped. Photos you copied or unzipped today count as new, whatever their
+  own date.
+- **Temp**: only known leftovers are cleaned. Anything else may be yours, so it stays until you tick it.
+- **Never cleaned**: personal folders (Documents, Desktop, Pictures, OneDrive, `.ssh` and similar), folders you mark as
+  protected, and AI agents' memory folders. AI tools' and editors' own settings folders (`.claude`, `.codex`, `.vscode`
+  and similar) can't be added to the cleanup list.
+- **Linux**: system folders such as downloaded updates ask for your password once.
+- **Back to recommended** puts the ticks and ages back to the first-time setup and measures everything afresh.
+
+![The Storage map: your whole disk, folder by folder](screenshots/windows-space-map.png)
+
 ## Updates
 
 When it opens, Space Hunter asks GitHub once whether there's a newer release; nothing about you or your files is
 sent. If there is one, a bar offers **Update & relaunch**: it downloads the new version, checks its signature against
 the project's key built into the app, swaps it in and reopens, keeping your settings. Offline, nothing happens.
+Mac versions up to 1.6.2 couldn't update when opened straight from Downloads ("doesn't have permission to save"):
+download the latest version once by hand and move it to Applications.
 How releases are made: [`RELEASING.md`](../RELEASING.md).
 
 ## Command line (Windows)
