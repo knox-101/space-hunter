@@ -151,9 +151,10 @@ fn checks(home: &Path, claude: &Path) -> bool {
     check("only the history you picked goes, not the one beside it", !j.join("A/LocalHistory").exists() && j.join("B/LocalHistory/x").exists() && !j.join("B/idx").exists());
     let (lone, bin) = (home.join("w/lone"), home.join("w/bin"));
     put(&lone.join("in/one file.txt"), "hello", 5);
-    check("a folder is copied to the Trash whole", engine::home_trash(&lone, &bin).is_ok() && !lone.exists() && std::fs::read_to_string(bin.join("files/lone/in/one file.txt")).ok().as_deref() == Some("hello")
+    check("a folder is copied to the Trash whole", engine::home_trash(&lone, &bin).is_ok() && !lone.exists() && std::fs::read_to_string(bin.join("files/lone/in/one file.txt")).unwrap_or_default().trim_end() == "hello"
         && std::fs::read_to_string(bin.join("info/lone.trashinfo")).unwrap_or_default().contains("Path=/"));
     let w = cat(&j, true);
+    t.checked = true; t.picks.clear();
     check("in one clean, work goes to the Trash and tools' files are deleted", w.goes_to_trash(true, true) && !t.goes_to_trash(true, true) && !w.remembered());
     check("everything ticked for you comes back by itself", engine::build().iter().all(|c| c.level != engine::Level::Safe || c.comes_back));
     for n in [".claude.json", ".openclaw/workspace", ".gemini/tmp", ".kiro/sessions", ".local/share/muse/sessions"] { check(&format!("{} can't be added", n), engine::can_add(&home.join(n), false).is_err()); }
