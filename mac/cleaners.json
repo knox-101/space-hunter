@@ -4,14 +4,20 @@
     {
       "id": "temp",
       "name": "Temporary files",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "1h",
       "paths": [
         "$TMPDIR"
       ],
       "short": "Apps recreate what they need",
       "plain": "Files apps made while working and left behind.",
-      "ownFilesStay": true,
+      "leftovers": [
+        "*.tmp", "*.temp", "*.log", "*.crdownload", "*.partial", "*.pkg", "*.dmg", "xcrun_db*", "claude-*-cwd",
+        "playwright-artifacts-*/", "playwright_*dev_profile-*/", "puppeteer_dev_*/", "scoped_dir*/", ".org.chromium.*/",
+        ".com.google.Chrome.*/", "node-compile-cache/", "npm-#-*/", "yarn--#-*/", "go-build#/", "hsperfdata_*/", "pip-install-*/",
+        "pip-unpack-*/", "pip-build-*/", "pip-req-*/", "pip-ephem-*/", "pip-wheel-*/", "pip-modern-metadata-*/", "pip-uninstall-*/",
+        "_MEI??????/"
+      ],
       "titles": [
         "playwright-artifacts-*|Test browser leftovers",
         "playwright_*dev_profile-*|Test browser leftovers",
@@ -40,14 +46,14 @@
       ],
       "keep": "Safe to delete. Apps make new ones when they need them.",
       "what": "Your private temporary folder. Apps, installers and AI agents such as Claude Code or Codex write scratch files here while they work.",
-      "deletes": "Files not changed within the age you set. Documents, photos and videos lying directly in it are left alone; ones inside its folders are not.",
+      "deletes": "Known leftovers only: loose temporary files, logs and setup files, and folders that installers, browsers and package tools unpacked. Anything newer than the age you set is skipped. Anything else may be yours, so it stays until you pick it by hand.",
       "safe": "Yes. On a Mac, open files can still be deleted, so keep the age at an hour or more.",
       "after": "Apps recreate what they need. macOS also clears this folder itself on restart."
     },
     {
       "id": "caches",
       "name": "App caches",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "0",
       "paths": [
         "~/Library/Caches"
@@ -66,12 +72,13 @@
       "what": "~/Library/Caches: each app's disposable cache (browsers, Homebrew downloads, pip, Yarn and more).",
       "deletes": "Everything inside, except a few system caches that macOS protects.",
       "safe": "Yes. Caches are rebuildable by definition. Quit big apps first.",
-      "after": "Apps feel slower once while rebuilding."
+      "after": "Apps feel slower once while rebuilding.",
+      "keepInside": ["LocalHistory"]
     },
     {
       "id": "logs",
       "name": "Logs & crash reports",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "0",
       "paths": [
         "~/Library/Logs"
@@ -87,50 +94,19 @@
     {
       "id": "browsers",
       "name": "Browser code caches",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "0",
-      "paths": [
-        "~/Library/Application Support/Google/Chrome/Default/Code Cache",
-        "~/Library/Application Support/Google/Chrome/Default/GPUCache",
-        "~/Library/Application Support/Google/Chrome/Default/Service Worker/CacheStorage",
-        "~/Library/Application Support/Google/Chrome/Profile */Code Cache",
-        "~/Library/Application Support/Google/Chrome/Profile */GPUCache",
-        "~/Library/Application Support/Google/Chrome/Profile */Service Worker/CacheStorage",
-        "~/Library/Application Support/Microsoft Edge/Default/Code Cache",
-        "~/Library/Application Support/Microsoft Edge/Default/GPUCache",
-        "~/Library/Application Support/Microsoft Edge/Default/Service Worker/CacheStorage",
-        "~/Library/Application Support/Microsoft Edge/Profile */Code Cache",
-        "~/Library/Application Support/Microsoft Edge/Profile */GPUCache",
-        "~/Library/Application Support/Microsoft Edge/Profile */Service Worker/CacheStorage",
-        "~/Library/Application Support/BraveSoftware/Brave-Browser/Default/Code Cache",
-        "~/Library/Application Support/BraveSoftware/Brave-Browser/Default/GPUCache",
-        "~/Library/Application Support/BraveSoftware/Brave-Browser/Default/Service Worker/CacheStorage",
-        "~/Library/Application Support/BraveSoftware/Brave-Browser/Profile */Code Cache",
-        "~/Library/Application Support/BraveSoftware/Brave-Browser/Profile */GPUCache",
-        "~/Library/Application Support/BraveSoftware/Brave-Browser/Profile */Service Worker/CacheStorage",
-        "~/Library/Application Support/Vivaldi/Default/Code Cache",
-        "~/Library/Application Support/Vivaldi/Default/GPUCache",
-        "~/Library/Application Support/Vivaldi/Default/Service Worker/CacheStorage",
-        "~/Library/Application Support/Vivaldi/Profile */Code Cache",
-        "~/Library/Application Support/Vivaldi/Profile */GPUCache",
-        "~/Library/Application Support/Vivaldi/Profile */Service Worker/CacheStorage",
-        "~/Library/Application Support/Arc/User Data/Default/Code Cache",
-        "~/Library/Application Support/Arc/User Data/Default/GPUCache",
-        "~/Library/Application Support/Arc/User Data/Default/Service Worker/CacheStorage",
-        "~/Library/Application Support/Arc/User Data/Profile */Code Cache",
-        "~/Library/Application Support/Arc/User Data/Profile */GPUCache",
-        "~/Library/Application Support/Arc/User Data/Profile */Service Worker/CacheStorage"
-      ],
+      "paths": ["~/Library/Application Support/Google/Chrome/Default/Code Cache", "~/Library/Application Support/Google/Chrome/Default/GPUCache", "~/Library/Application Support/Google/Chrome/Profile */Code Cache", "~/Library/Application Support/Google/Chrome/Profile */GPUCache", "~/Library/Application Support/Microsoft Edge/Default/Code Cache", "~/Library/Application Support/Microsoft Edge/Default/GPUCache", "~/Library/Application Support/Microsoft Edge/Profile */Code Cache", "~/Library/Application Support/Microsoft Edge/Profile */GPUCache", "~/Library/Application Support/BraveSoftware/Brave-Browser/Default/Code Cache", "~/Library/Application Support/BraveSoftware/Brave-Browser/Default/GPUCache", "~/Library/Application Support/BraveSoftware/Brave-Browser/Profile */Code Cache", "~/Library/Application Support/BraveSoftware/Brave-Browser/Profile */GPUCache", "~/Library/Application Support/Vivaldi/Default/Code Cache", "~/Library/Application Support/Vivaldi/Default/GPUCache", "~/Library/Application Support/Vivaldi/Profile */Code Cache", "~/Library/Application Support/Vivaldi/Profile */GPUCache", "~/Library/Application Support/Arc/User Data/Default/Code Cache", "~/Library/Application Support/Arc/User Data/Default/GPUCache", "~/Library/Application Support/Arc/User Data/Profile */Code Cache", "~/Library/Application Support/Arc/User Data/Profile */GPUCache"],
       "short": "Sites load slower once; logins kept",
       "what": "Compiled JavaScript and GPU caches kept by Chrome, Edge, Brave, Vivaldi and Arc (their normal caches sit in App caches).",
-      "deletes": "Code Cache, GPUCache and Service Worker caches in each profile.",
+      "deletes": "Code Cache and GPUCache in each profile.",
       "safe": "Yes. Passwords, cookies, history, bookmarks and extensions are NOT touched.",
       "after": "Quit the browsers first for a full clean."
     },
     {
       "id": "chat",
       "name": "Chat app caches",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "0",
       "paths": [
         "~/Library/Application Support/discord/Cache",
@@ -146,23 +122,9 @@
       "after": "Images re-download as you scroll."
     },
     {
-      "id": "maildownloads",
-      "name": "Mail attachment copies",
-      "level": "safe",
-      "age": "0",
-      "paths": [
-        "~/Library/Containers/com.apple.mail/Data/Library/Mail Downloads"
-      ],
-      "short": "Attachments stay in your mail",
-      "what": "Every time you open an attachment in Apple Mail, Mail saves a copy here. The originals stay in your mailbox.",
-      "deletes": "Those saved copies. Your emails and their attachments are not touched.",
-      "safe": "Yes. macOS may ask for Full Disk Access to read this folder.",
-      "after": "Opening an attachment again makes a fresh copy."
-    },
-    {
       "id": "adobe",
       "name": "Adobe media cache",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "0",
       "paths": [
         "~/Library/Application Support/Adobe/Common/Media Cache Files",
@@ -177,7 +139,7 @@
     {
       "id": "claudecache",
       "name": "AI app caches & logs (e.g. Claude)",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "0",
       "paths": [
         "~/Library/Application Support/Claude*/Cache",
@@ -199,7 +161,7 @@
     {
       "id": "vscode",
       "name": "Code editor caches & logs",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "0",
       "paths": [
         "~/Library/Application Support/Code/Cache",
@@ -221,7 +183,7 @@
     {
       "id": "npm",
       "name": "npm download cache",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "0",
       "paths": [
         "~/.npm/_cacache"
@@ -237,7 +199,7 @@
     {
       "id": "uv",
       "name": "uv download cache",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "0",
       "paths": [
         "~/.cache/uv"
@@ -253,7 +215,7 @@
     {
       "id": "xcode",
       "name": "Xcode DerivedData",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "0",
       "paths": [
         "~/Library/Developer/Xcode/DerivedData"
@@ -269,7 +231,7 @@
     {
       "id": "media",
       "name": "Spotify & Steam caches",
-      "level": "review",
+      "level": "review", "comesBack": true,
       "age": "0",
       "paths": [
         "~/Library/Application Support/Spotify/PersistentCache",
@@ -287,7 +249,7 @@
     {
       "id": "vm",
       "name": "Claude Cowork's virtual computer",
-      "level": "review",
+      "level": "review", "comesBack": true,
       "age": "0",
       "paths": [
         "~/Library/Application Support/Claude*/vm_bundles",
@@ -296,28 +258,20 @@
       "short": "Re-downloads (~10 GB) when next needed",
       "plain": "For Claude Cowork.",
       "used": "claudevm.bundle/sessiondata.img|Its work disk last changed",
-      "keep": "Fine to delete if you don't use Cowork, but Claude may download it again. Files saved only inside it are lost.",
-      "names": {
-        "claudevm.bundle": "Cowork's virtual computer|The system Claude runs its tasks in",
-        "rootfs.img": "Its system disk|Downloads again",
-        "rootfs.img.zst": "The system disk, as downloaded",
-        "sessiondata.img": "Its work disk|May hold files that don't come back"
-      },
+      "keep": "Fine to delete if you don't use Cowork, but Claude may download it again. Its work disk always stays.",
+      "names": {"claudevm.bundle": "Cowork's virtual computer|The system Claude runs its tasks in", "rootfs.img": "Its system disk|Downloads again", "rootfs.img.zst": "The system disk, as downloaded", "sessiondata.img": "Its work disk|May hold your files: stays"},
       "what": "Some AI desktop apps run agent tasks inside a Linux virtual machine (for example Claude's Cowork).",
-      "deletes": "The virtual-machine image folders.",
-      "safe": "Mostly, but costly: the app downloads the system again, often at its next start. Your Cowork chats are kept elsewhere, but files a task left only inside the machine don't come back. Quit the app first: a Mac lets files be deleted while an app is using them.",
-      "after": "The first agent task afterwards waits for the download."
+      "deletes": "The virtual computer's system files. Its work disk is never touched.",
+      "safe": "Yes, but costly: the app downloads the system again, often at its next start. The work disk, which may hold files a task left inside, always stays. Quit the app first: a Mac lets files be deleted while an app is using them.",
+      "after": "The first agent task afterwards waits for the download.",
+      "keepInside": ["sessiondata.img", "sessiondata.vhdx"]
     },
     {
       "id": "hf",
       "name": "Downloaded AI models",
-      "level": "review",
+      "level": "review", "comesBack": true,
       "age": "0",
-      "paths": [
-        "~/.cache/huggingface",
-        "~/.cache/torch",
-        "$MOVED_HF/hub"
-      ],
+      "paths": ["~/.cache/huggingface/hub", "~/.cache/huggingface/xet", "~/.cache/torch/hub", "$MOVED_HF/hub"],
       "short": "Models re-download when used",
       "plain": "AI models and data that Python tools downloaded.",
       "keep": "Fine to delete, unless you need them offline.",
@@ -333,7 +287,7 @@
     {
       "id": "codex",
       "name": "AI tool runtimes (e.g. Codex)",
-      "level": "review",
+      "level": "review", "comesBack": true,
       "age": "0",
       "paths": [
         "~/.cache/codex-runtimes"
@@ -365,7 +319,7 @@
     {
       "id": "playwright",
       "name": "Browser-automation browsers",
-      "level": "review",
+      "level": "review", "comesBack": true,
       "age": "0",
       "paths": [
         "~/Library/Caches/ms-playwright"
@@ -376,12 +330,13 @@
       "what": "Browser builds downloaded for browser-automation tools, which AI agents often use.",
       "deletes": "~/Library/Caches/ms-playwright.",
       "safe": "Yes, if no automation is running.",
-      "after": "Tools download the browsers again when needed."
+      "after": "Tools download the browsers again when needed.",
+      "keepInside": ["mcp-*"]
     },
     {
       "id": "pnpm",
       "name": "pnpm package store",
-      "level": "review",
+      "level": "review", "comesBack": true,
       "age": "0",
       "paths": [
         "~/Library/pnpm/store"
@@ -395,13 +350,8 @@
       "after": "The next pnpm install downloads packages again."
     },
     {
-      "id": "gradle",
-      "name": "Gradle caches",
-      "level": "review",
-      "age": "0",
-      "paths": [
-        "~/.gradle/caches"
-      ],
+      "id": "gradle", "name": "Gradle caches", "level": "review", "comesBack": true, "age": "0",
+      "paths": ["~/.gradle/caches"],
       "short": "Next build is slow and needs internet",
       "plain": "Downloads for Android and Java projects.",
       "keep": "Comes back by itself, but the next build is slow.",
@@ -429,7 +379,7 @@
     {
       "id": "nuget",
       "name": "NuGet packages",
-      "level": "review",
+      "level": "review", "comesBack": true,
       "age": "0",
       "paths": [
         "~/.nuget/packages"
@@ -445,7 +395,7 @@
     {
       "id": "cargo",
       "name": "Rust (Cargo) downloads",
-      "level": "review",
+      "level": "review", "comesBack": true,
       "age": "0",
       "paths": [
         "~/.cargo/registry/cache",
@@ -463,7 +413,7 @@
     {
       "id": "gomod",
       "name": "Go module downloads",
-      "level": "review",
+      "level": "review", "comesBack": true,
       "age": "0",
       "paths": [
         "~/go/pkg/mod"
@@ -479,7 +429,7 @@
     {
       "id": "conda",
       "name": "conda package cache",
-      "level": "review",
+      "level": "review", "comesBack": true,
       "age": "0",
       "paths": [
         "~/miniconda3/pkgs",
@@ -499,7 +449,7 @@
     {
       "id": "engines",
       "name": "Game engine caches (e.g. Unity, Unreal)",
-      "level": "review",
+      "level": "review", "comesBack": true,
       "age": "0",
       "paths": [
         "~/Library/Unity/cache",
@@ -534,7 +484,7 @@
     {
       "id": "devsupport",
       "name": "Xcode device support & simulator caches",
-      "level": "review",
+      "level": "review", "comesBack": true,
       "age": "0",
       "paths": [
         "~/Library/Developer/Xcode/iOS DeviceSupport",
@@ -581,9 +531,9 @@
       "exclude": [
         "memory"
       ],
-      "short": "Once deleted, you can't reopen them",
+      "short": "They go to the Trash until you empty it",
       "plain": "Conversations saved by Claude Code and Codex.",
-      "keep": "Check first. Once deleted, they're gone.",
+      "keep": "Check first. They go to the Trash, so you can still put them back.",
       "what": "AI coding agents such as Claude Code (~/.claude) and Codex (~/.codex) save every conversation, sub-tasks and big tool outputs, plus checkpoints for undo.",
       "deletes": "Conversation and checkpoint files not changed within the age you set. Agents' memory folders (such as Claude's memory) are always skipped.",
       "safe": "Only for conversations you'll never reopen. Recent ones are protected by the age rule.",
@@ -599,13 +549,39 @@
         "~/Library/Application Support/Claude*/scratch-workspaces/*/*",
         "~/Library/Application Support/Claude*/*/scratch-workspaces/*/*"
       ],
-      "short": "Once deleted, they're gone. May hold real work",
+      "short": "May hold real work. Goes to the Trash",
       "plain": "Files from Claude chats that weren't tied to a folder.",
-      "keep": "Check first. Some may be your work, and it won't come back.",
+      "keep": "Check first. Some may be your work. It goes to the Trash, so you can still put it back.",
       "what": "When an AI agent session starts without a chosen folder (for example a Claude 'No folder' session), the app makes a private folder for it.",
       "deletes": "Whole session folders where nothing changed within the age you set.",
       "safe": "CAREFUL: these can hold real work. Check the folders below, or keep the ones you want.",
-      "after": "That session's files are gone. Move anything you want into a real folder first."
+      "after": "They go to the Trash, so you can put them back until you empty it. Move anything you want into a real folder first."
+    },
+    {
+      "id": "aitemp", "name": "AI tools' working files (Temp)", "level": "caution", "age": "14d", "kind": "subfolders",
+      "paths": ["$TMPDIR/claude*", "$TMPDIR/codex*", "$TMPDIR/gemini*", "$TMPDIR/cursor*", "$TMPDIR/antigravity*", "$TMPDIR/windsurf*", "$TMPDIR/copilot*", "$TMPDIR/opencode*", "$TMPDIR/openclaw*", "$TMPDIR/aider*", "$TMPDIR/goose*", "$TMPDIR/kiro*", "$TMPDIR/cline*", "$TMPDIR/roo-*", "$TMPDIR/kilo*", "$TMPDIR/qwen*", "$TMPDIR/amp-*", "$TMPDIR/trae*", "$TMPDIR/muse-*", "$TMPDIR/manus*", "$TMPDIR/devin*", "$TMPDIR/grok*", "$TMPDIR/droid-*", "$TMPDIR/factory-*", "$TMPDIR/junie*", "$TMPDIR/warp-*", "$TMPDIR/zed-*", "$TMPDIR/playwright-mcp*"],
+      "short": "May hold real work",
+      "plain": "Scripts, pictures and drafts AI tools made in the temporary folder while working.",
+      "keep": "Check first. Some may be your work. It goes to the Trash, so you can still put it back.",
+      "what": "AI agents such as Claude Code or Codex work in the temporary folder. Most of it is scratch, but a script or picture you never saved elsewhere may live only there.",
+      "deletes": "Whole chat folders where nothing has changed within the age you set.",
+      "safe": "CAREFUL: these can hold real work. Open the folders below and check first, or keep the ones you want.",
+      "after": "They go to the Trash, so you can put them back until you empty it."
+    },
+    {
+      "id": "maildownloads",
+      "name": "Mail attachment copies",
+      "level": "caution",
+      "age": "30d",
+      "paths": [
+        "~/Library/Containers/com.apple.mail/Data/Library/Mail Downloads"
+      ],
+      "short": "Changes made to a copy exist only here",
+      "what": "Every time you open an attachment in Apple Mail, Mail saves a copy here. The originals stay in your mailbox.",
+      "deletes": "Those saved copies. Your emails and their attachments are not touched.",
+      "safe": "Mostly: the originals stay in your mail. A copy you edited after opening it doesn't. macOS may ask for Full Disk Access to read this folder.",
+      "after": "Opening an attachment again makes a fresh copy.",
+      "keep": "Check first. If you edited an attachment you opened from Mail, your changes may be only here."
     },
     {
       "id": "iosbackups",
@@ -622,7 +598,7 @@
       "what": "Every time a Mac backs up an iPhone or iPad, it keeps a full copy of the device here. Each backup can be 10-100 GB, and backups of old devices are never removed.",
       "deletes": "Whole backups that haven't changed within the age you set (90 days by default). Newer backups are kept.",
       "safe": "Only if those devices are backed up to iCloud, or you no longer need them. Check under Finder > your device > Manage Backups.",
-      "after": "Those backups are gone, so you can't restore a device from them."
+      "after": "They go to the Trash. Once you empty it, you can't restore a device from them."
     },
     {
       "id": "downloads",

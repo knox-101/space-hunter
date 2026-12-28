@@ -66,7 +66,9 @@ struct ItemDef {
     #[serde(default)] names: HashMap<String, String>,    // "file name": "title|what it is"
     #[serde(default)] view: Option<String>,              // "chats": AI chats, shown by name
     #[serde(default)] used: Option<String>,              // "file|words": the file's date says when the app last ran
-    #[serde(default)] own_files_stay: bool,              // documents, photos and videos lying directly in its folders stay
+    #[serde(default)] comes_back: bool,                  // a tool's own files: they come back by themselves
+    #[serde(default)] keep_inside: Vec<String>,          // names inside its folders that hold work and stay
+    #[serde(default)] leftovers: Vec<String>,           // Temp: the only things cleaned there: "*.tmp" a loose file, "npm-#-*/" a folder
 }
 
 // Bytes disk by disk: the device they're on, with a path there (to tell which disk it is when the device number alone
@@ -111,7 +113,14 @@ pub struct Cat {
     pub names: HashMap<String, String>,
     pub by_chat: bool,                       // AI chats: shown by name, sorted by what you'd lose; picks follow the age too
     pub used: Option<String>,
-    pub own_files_stay: bool,
+    pub yours: u64,                          // what stays in its folders: maybe your work, or kept by you
+    pub kept: u64,
+    pub own_files_stay: bool,                // Temp: only its leftovers are cleaned
+    pub leftovers: Vec<String>,
+    // Tools' files come back by themselves and may be deleted for good. Everything else could be someone's only copy: never
+    // ticked for you or remembered, and it goes to the Trash unless you say otherwise. Work until cleaners.json says so.
+    pub comes_back: bool,
+    pub keep_inside: Vec<String>,            // names inside a tool's folders that hold work: "LocalHistory", "mcp-*"
     pub kept_then: Vec<String>,              // what was kept when you confirmed: it stays kept for that whole clean
 }
 
@@ -152,11 +161,46 @@ impl Cat {
     pub fn is_safe(&self) -> bool { self.level == Level::Safe }
     pub fn partial(&self) -> bool { !self.checked && !self.picks.is_empty() }
     pub fn included(&self) -> bool { self.checked || self.partial() }
-    pub fn clean_bytes(&self) -> u64 { if self.checked { self.bytes } else if self.partial() { self.pick_bytes.unwrap_or(0) } else { 0 } }
-    pub fn clean_on(&self) -> Option<&On> { if self.checked { Some(&self.on) } else if self.partial() && self.pick_bytes.is_some() { Some(&self.pick_on) } else { None } }
-    // your own document, photo or video, lying directly in one of its folders
-    pub fn stays(&self, p: &Path) -> bool {
-        self.own_files_stay && OWN.contains(&ext_of(p).as_str()) && p.parent().map(|d| self.roots.iter().any(|r| r == d)).unwrap_or(false)
+    // Ticked, and so are some of your own files that would stay: those go as an entry of their own, to the Trash.
+    pub fn plus(&self) -> bool { self.checked && !self.picks.is_empty() }
+    pub fn picks_go(&self) -> bool { !self.picks.is_empty() && self.pick_bytes.unwrap_or(0) > 0 }
+    fn picked_now(&self) -> u64 { if self.picks_go() { self.pick_bytes.unwrap_or(0) } else { 0 } }
+    pub fn clean_bytes(&self) -> u64 { (if self.checked { self.bytes } else { 0 }) + self.picked_now() }
+    // each disk's share of that; None when nothing in it is ticked
+    pub fn clean_on(&self) -> Option<Vec<&On>> {
+        let mut v = Vec::new();
+        if self.checked { v.push(&self.on); }
+        if self.picks_go() || self.partial() && self.pick_bytes.is_some() { v.push(&self.pick_on); }
+        if v.is_empty() { None } else { Some(v) }
+    }
+    pub fn stay(&self) -> u64 { self.yours.saturating_sub(if self.plus() { self.picked_now() } else { 0 }) + self.kept }
+    pub fn stay_line(&self) -> String {
+        if self.stay() < 1 << 20 { String::new() } else if self.yours == 0 { format!("{} kept by you", fmt(self.kept)) } else { format!("{} stays", fmt(self.stay())) }
+    }
+    pub fn work(&self) -> bool { !self.comes_back || !self.picks.is_empty() && (self.own_files_stay || self.picks.iter().any(|p| self.stays(p, true))) }
+    pub fn remembered(&self) -> bool { self.comes_back && self.level != Level::Caution && self.kind != Kind::Trash }
+    // the Clean window's choice, for this item: with work in the clean the choice is about the work only
+    pub fn goes_to_trash(&self, choice: bool, any_work: bool) -> bool { choice && self.kind != Kind::Trash && (!any_work || self.work()) }
+    // Something in this tool's folder that could be work (your documents, an AI tool's working folder): it is left where it is.
+    pub fn stays(&self, p: &Path, dir: bool) -> bool {
+        if !self.own_files_stay && self.keep_inside.is_empty() { return false; }
+        let rel = match self.roots.iter().filter_map(|r| p.strip_prefix(r).ok()).next() { Some(r) => r, None => return false };
+        let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect();
+        let top = match parts.first() { Some(t) => t, None => return false };
+        for k in &self.keep_inside {
+            match k.strip_suffix('*') {
+                Some(head) => if parts.iter().any(|x| x.starts_with(head)) { return true; },
+                None => if parts.iter().any(|x| x == k) { return true; },
+            }
+        }
+        if !self.own_files_stay { return false; }
+        // Temp: what the app knows as a leftover goes. Anything else may be yours, so it stays whole until you pick it by hand.
+        let folder = dir || parts.len() > 1;
+        !self.leftovers.iter().any(|k| match k.strip_suffix('/') { Some(f) => folder && like(f, top), None => !folder && like(k, top) })
+    }
+    // Picked by hand: what must stay in a tool's folder goes only when you picked that very thing, not the folder around it.
+    pub fn may_pick(&self, p: &Path) -> bool {
+        self.own_files_stay || !self.stays(p, true) || self.picks.iter().any(|q| p.starts_with(q) && self.stays(q, true))
     }
     // its folders that may be cleaned, listed and picked from: real ones (never a link), never personal ones
     pub fn usable_roots(&self) -> Vec<PathBuf> {
@@ -178,7 +222,12 @@ impl Cat {
     pub fn plain_line(&self) -> String {
         if self.is_custom { return if self.default_age == 0 { "A file you added." } else { "A folder you added." }.to_string(); }
         let what = self.plain.clone().unwrap_or_else(|| first(&self.what));
-        match self.last_ran() { Some(l) => format!("{} {}", what, l), None => what }
+        let mut said = vec![what];
+        said.extend(self.last_ran());
+        let mine = self.stay() - self.kept;
+        if mine >= 1 << 20 { said.push(format!("{} in here may be yours, so it stays until you tick it.", fmt(mine))); }
+        if self.kept >= 1 << 20 { said.push(format!("{} is kept by you.", fmt(self.kept))); }
+        said.join(" ")
     }
     pub fn keep_line(&self) -> String {
         if self.refused().is_some() { return String::new(); }
@@ -194,6 +243,8 @@ pub struct Counter {
     pub files: u64,
     pub bytes: u64,
     pub on: On,         // while measuring: how much of bytes is on each disk
+    pub yours: u64,     // while measuring: what stays, maybe your work or kept by you
+    pub kept: u64,
     pub skipped: u64,
     pub trashed: u64,   // bytes moved to the Trash (they come back only when the Trash is emptied)
     pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,              // Stop
@@ -218,20 +269,52 @@ pub fn home() -> PathBuf {
 
 pub fn config_dir() -> PathBuf { glib::user_config_dir().join("space-hunter") }
 
+// None: the list is there but can't be read
+fn read_list(name: &str) -> Option<Vec<String>> {
+    for i in 0..2 {
+        match fs::read_to_string(config_dir().join(name)) {
+            Ok(t) => return Some(t.lines().map(|l| l.trim().to_string()).filter(|l| l.starts_with('/')).collect()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),
+            Err(_) => if i == 0 { std::thread::sleep(Duration::from_millis(20)); },
+        }
+    }
+    None
+}
+
+// Changes made while a list couldn't be read: they join it once it can be, and it's never written over meanwhile.
+static HELD: std::sync::Mutex<Vec<(String, Vec<String>)>> = std::sync::Mutex::new(Vec::new());
+
 fn lines(name: &str) -> Vec<String> {
-    fs::read_to_string(config_dir().join(name)).unwrap_or_default()
-        .lines().map(|l| l.trim().to_string()).filter(|l| l.starts_with('/')).collect()
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    let more: Vec<String> = held.iter().find(|h| h.0 == name).map(|h| h.1.clone()).unwrap_or_default();
+    let mut got = match read_list(name) { Some(g) => g, None => return more };
+    if more.is_empty() { return got; }
+    for m in more { if !got.contains(&m) { got.push(m); } }
+    put_list(name, &got, &mut held);
+    got
 }
 
 fn write_lines(name: &str, list: &[String]) {
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    if read_list(name).is_some() { put_list(name, list, &mut held); return; }
+    held.retain(|h| h.0 != name);
+    held.push((name.to_string(), list.to_vec()));
+}
+
+fn put_list(name: &str, list: &[String], held: &mut Vec<(String, Vec<String>)>) {
     let _ = fs::create_dir_all(config_dir());
-    let _ = fs::write(config_dir().join(name), list.join("\n"));
+    let ok = fs::write(config_dir().join(name), list.join("\n")).is_ok();
+    held.retain(|h| h.0 != name);
+    if !ok { held.push((name.to_string(), list.to_vec())); }
 }
 
 // Protected folders: never measured or cleaned, whatever is ticked.
 pub mod keep {
     use super::*;
     pub fn all() -> Vec<String> { lines("keep.txt") }
+    // One of your lists of what must stay is there but can't be read: then nothing is cleaned.
+    pub fn unread() -> bool { read_list("keep.txt").is_none() || read_list("your-folders-skip.txt").is_none() }
+    pub const UNREAD: &str = "Your protected folders list can't be read right now, so nothing will be cleaned. Close other apps and open Space Hunter again.";
     pub fn add(p: &str) { let mut a = all(); if !a.iter().any(|x| x == p) { a.push(p.to_string()); } write_lines("keep.txt", &a); }
     pub fn remove(p: &str) { let a: Vec<String> = all().into_iter().filter(|x| x != p).collect(); write_lines("keep.txt", &a); }
     pub fn is_kept(path: &Path, list: &[String]) -> bool { list.iter().any(|k| path.starts_with(k)) || is_builtin(path) }
@@ -450,7 +533,7 @@ pub fn build() -> Vec<Cat> {
             default_age: age, age_minutes: age, last_age: if age > 0 { age } else { 14 * DAY }, checked: level == Level::Safe,
             files: 0, bytes: 0, scanned: false, blocked: false,
             short: d.short, what: d.what, deletes: d.deletes, safe_text: d.safe, after: d.after,
-            plain: d.plain, keep_if: d.keep, names: d.names, by_chat: d.view.as_deref() == Some("chats"), used: d.used, own_files_stay: d.own_files_stay,
+            plain: d.plain, keep_if: d.keep, names: d.names, by_chat: d.view.as_deref() == Some("chats"), used: d.used, own_files_stay: !d.leftovers.is_empty(), leftovers: d.leftovers, comes_back: d.comes_back, keep_inside: d.keep_inside,
             titles: d.titles.iter().filter_map(|t| t.split_once('|')).map(|(p, t)| (p.to_string(), t.to_string())).collect(),
             ..Default::default()
         };
@@ -474,7 +557,7 @@ pub fn build() -> Vec<Cat> {
                 what: format!("A file you added from the Storage map: {}", p),
                 deletes: "Just this file, whatever its age.".into(),
                 safe_text: "Only you know. Open it and check before ticking.".into(),
-                after: "The file is gone, unless you choose Trash in the confirm window.".into(),
+                after: "The file goes to the Trash, unless you choose to delete it for good.".into(),
                 ..Default::default()
             });
             continue;
@@ -487,7 +570,7 @@ pub fn build() -> Vec<Cat> {
             what: format!("A folder you added from the Storage map: {}", p),
             deletes: "Every file inside it (older than the age you set) and the sub-folders that end up empty. The folder itself stays.".into(),
             safe_text: "Only you know. Open it and check before ticking. Protected folders inside it are skipped.".into(),
-            after: "The files are gone, unless you choose Trash in the confirm window.".into(),
+            after: "The files go to the Trash, unless you choose to delete them for good.".into(),
             ..Default::default()
         });
     }
@@ -543,16 +626,22 @@ pub fn age_time(m: &fs::Metadata) -> SystemTime {
     if arrived > changed { arrived } else { changed }
 }
 
+// Deletes a file only if it's still old enough at that moment: you may have saved it since it was listed.
+fn remove_old(p: &Path, cut: SystemTime) -> bool {
+    fs::symlink_metadata(p).map(|m| age_time(&m) < cut).unwrap_or(false) && fs::remove_file(p).is_ok()
+}
+
 // Removes the empty folders this clean emptied, and empty folders older than the age rule; a folder a program made a
-// moment ago stays.
-fn remove_empty_dirs(root: &Path, keep_root: bool, exclude: &HashSet<String>, kept: &[String], owner: u32, cutoff: SystemTime, touched: &HashSet<PathBuf>) {
+// moment ago stays, and so does everything in a folder that stays (stays): an empty folder can matter too (git won't open
+// a project without its empty "refs").
+fn remove_empty_dirs(root: &Path, keep_root: bool, exclude: &HashSet<String>, kept: &[String], owner: u32, cutoff: SystemTime, touched: &HashSet<PathBuf>, stays: &dyn Fn(&Path) -> bool) {
     let dev = match fs::symlink_metadata(root) { Ok(m) => m.dev(), Err(_) => return };
     let mut all = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         for d in dirs(&dir) {
             let name = d.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            if exclude.contains(&name) || keep::is_kept(&d, kept) { continue; }
+            if exclude.contains(&name) || keep::is_kept(&d, kept) || stays(&d) { continue; }
             // never another disk mounted inside, never someone else's folder
             match fs::symlink_metadata(&d) { Ok(m) if m.dev() == dev && m.uid() == owner => {}, _ => continue }
             stack.push(d.clone());
@@ -570,7 +659,69 @@ fn remove_empty_dirs(root: &Path, keep_root: bool, exclude: &HashSet<String>, ke
     }
 }
 
-fn trash(path: &Path) -> bool { gio::File::for_path(path).trash(gio::Cancellable::NONE).is_ok() }
+fn trash(path: &Path) -> bool {
+    if gio::File::for_path(path).trash(gio::Cancellable::NONE).is_ok() { return true; }
+    // Linux has no Trash for /tmp when it's a disk of its own (often in memory): copied to yours, then removed here
+    (path.starts_with("/tmp") || path.starts_with("/var/tmp")) && home_trash(path, &glib::user_data_dir().join("Trash")).is_ok()
+}
+
+// Into the Trash by copying. An original is removed only once all of it is copied, and only if it didn't change meanwhile.
+pub fn home_trash(path: &Path, bin: &Path) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind, Write};
+    use std::os::unix::ffi::OsStrExt;
+    let (files, info) = (bin.join("files"), bin.join("info"));
+    fs::create_dir_all(&files)?;
+    fs::create_dir_all(&info)?;
+    let name = path.file_name().ok_or_else(|| Error::from(ErrorKind::InvalidInput))?.to_string_lossy().to_string();
+    let (mut n, mut at) = (0, name.clone());
+    let (note, mut out) = loop {
+        let note = info.join(format!("{}.trashinfo", at));
+        if fs::symlink_metadata(files.join(&at)).is_err() {
+            match fs::OpenOptions::new().write(true).create_new(true).open(&note) {
+                Ok(f) => break (note, f),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
+        n += 1;
+        if n > 9999 { return Err(Error::from(ErrorKind::AlreadyExists)); }
+        at = format!("{}.{}", n, name);
+    };
+    let to = files.join(&at);
+    let mut from = String::new();
+    for b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"/-_.~".contains(b) { from.push(*b as char); } else { from.push_str(&format!("%{:02X}", b)); }
+    }
+    let when = glib::DateTime::now_local().ok().and_then(|d| d.format("%Y-%m-%dT%H:%M:%S").ok()).map(|s| s.to_string()).unwrap_or_default();
+    let mut done: Vec<(PathBuf, fs::Metadata)> = Vec::new();
+    let copied = write!(out, "[Trash Info]\nPath={}\nDeletionDate={}\n", from, when).and_then(|_| copy_all(path, &to, &mut done));
+    if let Err(e) = copied {   // the originals are all still there: only the half copy goes
+        let _ = if is_dir(&to) { fs::remove_dir_all(&to) } else { fs::remove_file(&to) };
+        let _ = fs::remove_file(&note);
+        return Err(e);
+    }
+    let mut left = false;
+    for (p, was) in done.iter().rev() {   // a folder comes after everything in it
+        let same = fs::symlink_metadata(p).map(|m| m.ino() == was.ino() && (m.is_dir() || m.len() == was.len() && m.modified().ok() == was.modified().ok())).unwrap_or(false);
+        let gone = same && if was.is_dir() { fs::remove_dir(p).is_ok() } else { fs::remove_file(p).is_ok() };
+        if !gone { left = true; }
+    }
+    if left { Err(Error::from(ErrorKind::Other)) } else { Ok(()) }
+}
+
+fn copy_all(from: &Path, to: &Path, done: &mut Vec<(PathBuf, fs::Metadata)>) -> std::io::Result<()> {
+    let m = fs::symlink_metadata(from)?;
+    done.push((from.to_path_buf(), m.clone()));
+    if m.is_dir() {
+        fs::create_dir(to)?;
+        for e in fs::read_dir(from)? { let e = e?; copy_all(&e.path(), &to.join(e.file_name()), done)?; }
+        return Ok(());
+    }
+    if !m.is_file() { return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput)); }   // never a link or a device
+    if fs::copy(from, to)? != m.len() { return Err(std::io::Error::from(std::io::ErrorKind::Other)); }
+    if let Ok(t) = m.modified() { if let Ok(f) = fs::OpenOptions::new().write(true).open(to) { let _ = f.set_modified(t); } }
+    Ok(())
+}
 
 // One clean's file work. wants: every rule for a file except its age.
 struct Sweep<'a> {
@@ -582,8 +733,8 @@ struct Sweep<'a> {
     to_trash: bool,
     in_order: bool,                 // chats: one file at a time, because a chat goes before its name file
     touched: HashSet<PathBuf>,      // folders this clean took files out of
-    next: Vec<(PathBuf, u64)>,      // decided, waiting to be deleted together
-    again: Vec<(PathBuf, u64)>,     // busy for a moment: tried once more at the end
+    next: Vec<(PathBuf, u64, SystemTime)>,      // decided, waiting to be deleted together
+    again: Vec<(PathBuf, u64, SystemTime)>,     // busy for a moment: tried once more at the end
 }
 
 // A folder as it was just seen. whole: nothing in it has to stay.
@@ -604,7 +755,7 @@ impl<'a> Sweep<'a> {
             self.gone(path, size, ok, cnt);
             return;
         }
-        self.next.push((path.to_path_buf(), size));
+        self.next.push((path.to_path_buf(), size, cut));
         if self.next.len() >= 512 { self.send(cnt); }
     }
 
@@ -632,7 +783,7 @@ impl<'a> Sweep<'a> {
                     if stop.as_ref().map(|c| c.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(false) { break; }
                     let i = at.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let f = match now.get(i) { Some(f) => f, None => break };
-                    if tx.send((i, fs::remove_file(&f.0).is_ok())).is_err() { break; }
+                    if tx.send((i, remove_old(&f.0, f.2))).is_err() { break; }
                 });
             }
             drop(tx);
@@ -642,9 +793,9 @@ impl<'a> Sweep<'a> {
 
     fn finish(&mut self, cnt: &mut Counter) {
         self.send(cnt);
-        for (p, size) in std::mem::take(&mut self.again) {
+        for (p, size, cut) in std::mem::take(&mut self.again) {
             if cnt.cancelled() { break; }
-            let ok = fs::remove_file(&p).is_ok();
+            let ok = remove_old(&p, cut);
             self.gone(&p, size, ok, cnt);
         }
     }
@@ -727,8 +878,23 @@ impl<'a> Sweep<'a> {
     }
 }
 
+// What you kept or protected inside a folder: never cleaned, but its size is shown.
+fn hold_kept(c: &Cat, root: &Path, me: u32, cnt: &mut Counter) {
+    let mut list = keep::all();
+    list.extend(custom::skip());
+    list.extend(c.kept_then.iter().cloned());
+    list.sort();
+    list.dedup();
+    let at: Vec<PathBuf> = if list.iter().any(|k| root.starts_with(k)) { vec![root.to_path_buf()] } else {
+        list.iter().map(PathBuf::from).filter(|k| k.starts_with(root) && !list.iter().any(|q| Path::new(q) != k.as_path() && k.starts_with(q))).collect()
+    };
+    for d in at.iter().filter(|d| is_dir(d)) { walk_as(d, &c.exclude, &[], me, &mut |_, m| cnt.kept += size_of(m)); }   // a single file is counted with the rest
+}
+
 // Measure (delete = false) or clean (delete = true) one item.
 pub fn process(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter) {
+    if keep::unread() { return; }
+    if c.refused().is_some() { return; }   // something you added that the safety rules refuse
     if c.kind == Kind::Journal {
         let before = journal_usage();
         if delete && is_root() {
@@ -755,11 +921,16 @@ pub fn process(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter) {
     let trash_it = to_trash && c.kind != Kind::Trash && !c.admin;   // emptying the Trash can't go to the Trash
     let wants = |path: &Path, m: &fs::Metadata| -> bool {
         if let Some(ext) = &c.extensions { if !ext.contains(&ext_of(path)) { return false; } }
-        if c.stays(path) || c.by_chat && crate::chats::is_name_of_live_chat(path) { return false; }
+        if c.stays(path, false) || c.by_chat && crate::chats::is_name_of_live_chat(path) { return false; }
         if keep::is_kept(path, &kept) { return false; }
         // other people's and the system's files are never touched (system items are only measured here; the password
         // helper cleans them as root)
         root_user || m.uid() == me || c.admin && !delete
+    };
+    let holding = !delete && !c.admin && !c.by_chat && c.extensions.is_none() && !c.top_level_only;
+    let hold = |p: &Path, m: &fs::Metadata, cnt: &mut Counter| {
+        if !holding { return; }
+        if keep::is_kept(p, &kept) { cnt.kept += size_of(m); } else if c.stays(p, false) { cnt.yours += size_of(m); }
     };
     let mut s = Sweep::new(&c.exclude, &kept, &wants, delete, trash_it, c.by_chat);
     for root in &c.roots {
@@ -771,6 +942,7 @@ pub fn process(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter) {
         }
         if !m.is_dir() { continue; }   // a linked root is never followed
         if !is_safe_root(root, c.admin, c.extensions.is_some() && c.top_level_only) { continue; }
+        if holding { hold_kept(c, root, me, cnt); }
         if keep::is_kept(root, &kept) { continue; }
         match c.kind {
             Kind::Contents | Kind::Trash => {
@@ -783,10 +955,10 @@ pub fn process(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter) {
                     s.finish(cnt);
                 } else if delete {
                     s.clear(root, false, cutoff, cnt);
-                    remove_empty_dirs(root, true, &c.exclude, &kept, me, cutoff, &s.touched);
+                    remove_empty_dirs(root, true, &c.exclude, &kept, me, cutoff, &s.touched, &|d| c.stays(d, true));
                 } else {
                     let owner = if c.admin { fs::symlink_metadata(root).map(|m| m.uid()).unwrap_or(me) } else { me };
-                    walk_as(root, &c.exclude, &kept, owner, &mut |p, fm| s.file(p, fm, cutoff, cnt));
+                    walk_as(root, &c.exclude, &kept, owner, &mut |p, fm| { hold(p, fm, cnt); s.file(p, fm, cutoff, cnt) });
                 }
             }
             Kind::Subfolders => {
@@ -795,9 +967,9 @@ pub fn process(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter) {
                     if keep::is_kept(&sub, &kept) || newest(&sub) >= cutoff { continue; }
                     let far = SystemTime::now() + Duration::from_secs(3600);
                     if fs::symlink_metadata(&sub).map(|m| m.uid() != me).unwrap_or(true) { continue; }
-                    if !delete { walk(&sub, &c.exclude, &kept, &mut |p, fm| s.file(p, fm, far, cnt)); continue; }
+                    if !delete { walk(&sub, &c.exclude, &kept, &mut |p, fm| { hold(p, fm, cnt); s.file(p, fm, far, cnt) }); continue; }
                     s.clear(&sub, true, far, cnt);
-                    remove_empty_dirs(&sub, false, &c.exclude, &kept, me, far, &HashSet::new());
+                    remove_empty_dirs(&sub, false, &c.exclude, &kept, me, far, &HashSet::new(), &|d| c.stays(d, true));
                 }
             }
             Kind::Journal => {}
@@ -810,7 +982,7 @@ pub fn process(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter) {
 // picked folder is covered by it, and protected, kept and "always keep" files, excluded folders, links, other people's
 // files and other disks still stay.
 pub fn process_picks(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter) {
-    if c.admin || c.blocked || c.refused().is_some() || !matches!(c.kind, Kind::Contents | Kind::Subfolders) { return; }
+    if keep::unread() || c.admin || c.blocked || c.refused().is_some() || !matches!(c.kind, Kind::Contents | Kind::Subfolders) { return; }
     if c.by_chat { process_chats(c, delete, to_trash, cnt); return; }
     let mut kept = keep::all();
     kept.extend(keep::builtin());
@@ -833,6 +1005,7 @@ pub fn process_picks(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter) {
     picks.sort();
     let wants = |path: &Path, m: &fs::Metadata| -> bool {
         if let Some(ext) = &c.extensions { if !ext.contains(&ext_of(path)) { return false; } }
+        if !c.may_pick(path) { return false; }
         !keep::is_kept(path, &kept) && (root_user || m.uid() == me)   // other people's and the system's files are never touched
     };
     let far = SystemTime::now() + Duration::from_secs(3650 * 86400);   // picked by hand: whatever its age
@@ -862,7 +1035,7 @@ pub fn process_picks(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter) {
         if !delete { walk_as(p, &c.exclude, &kept, me, &mut |fp, fm| s.file(fp, fm, far, cnt)); continue; }
         s.clear(p, true, far, cnt);
         // the picked folder goes too, once it's empty (only empty folders are removed)
-        if !cnt.cancelled() { remove_empty_dirs(p, false, &c.exclude, &kept, me, far, &s.touched); }
+        if !cnt.cancelled() { remove_empty_dirs(p, false, &c.exclude, &kept, me, far, &s.touched, &|d| !c.may_pick(d)); }
     }
     s.finish(cnt);
 }
@@ -885,7 +1058,7 @@ fn process_chats(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter) {
         if !is_dir(root) || !is_safe_root(root, false, false) || keep::is_kept(root, &kept) { continue; }
         if !delete { walk_as(root, &c.exclude, &kept, me, &mut |p, m| s.file(p, m, cutoff, cnt)); continue; }
         s.clear(root, false, cutoff, cnt);
-        remove_empty_dirs(root, true, &c.exclude, &kept, me, SystemTime::UNIX_EPOCH, &s.touched);   // only folders this clean emptied
+        remove_empty_dirs(root, true, &c.exclude, &kept, me, SystemTime::UNIX_EPOCH, &s.touched, &|_| false);   // only folders this clean emptied
     }
 }
 
@@ -950,7 +1123,7 @@ pub mod settings {
             let p: Vec<&str> = line.split('\t').collect();
             if p.len() < 4 { continue; }
             if let Some(c) = cats.iter_mut().find(|c| c.id == p[0]) {
-                if c.refused().is_none() { c.checked = p[1] == "1"; }
+                if c.refused().is_none() { c.checked = p[1] == "1" && c.remembered(); }   // what could be work is ticked for one clean, never remembered
                 // no age on caches and the like: they are cleaned all at once
                 if let Ok(a) = p[2].parse::<u32>() { c.age_minutes = if matches!(c.kind, Kind::Contents | Kind::Subfolders) && !c.age_choice() { 0 } else { a }; }
                 if let Ok(a) = p[3].parse::<u32>() { if a > 0 { c.last_age = a; } }
@@ -959,7 +1132,7 @@ pub mod settings {
     }
     pub fn save(cats: &[Cat]) {
         let _ = fs::create_dir_all(config_dir());
-        let text: Vec<String> = cats.iter().map(|c| format!("{}\t{}\t{}\t{}", c.id, if c.checked { 1 } else { 0 }, c.age_minutes, c.last_age)).collect();
+        let text: Vec<String> = cats.iter().map(|c| format!("{}\t{}\t{}\t{}", c.id, if c.checked && c.remembered() { 1 } else { 0 }, c.age_minutes, c.last_age)).collect();
         let _ = fs::write(path(), text.join("\n"));
     }
 }
@@ -1016,6 +1189,30 @@ pub fn tier_cta(l: Level) -> &'static str {
     }
 }
 
+// ~/.claude, and what sits beside it with the same name: ~/.claude.json, ~/.vscode-insiders. Also the real folder when one
+// of these is a link (~/.claude -> ~/dotfiles/claude), and single settings files right in the home folder.
+fn is_home_settings(p: &Path, h: &Path) -> bool {
+    const NAMES: [&str; 38] = [".claude", ".codex", ".gemini", ".cursor", ".vscode", ".config", ".copilot", ".continue", ".aider", ".windsurf", ".codeium", ".antigravity",
+        ".agents", ".openclaw", ".clawdbot", ".moltbot", ".moldbot", ".molten-glass", ".kiro", ".trae", ".roo", ".cline", ".kilo", ".kilocode", ".qwen", ".grok", ".factory", ".junie", ".devin", ".opencode", ".goose", ".amp", ".muse", ".manus", ".warp", ".ollama", ".lmstudio", ".jan"];
+    let rest = match p.strip_prefix(h) { Ok(r) => r, Err(_) => return false };
+    let top = rest.components().next().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).unwrap_or_default();
+    if rest.starts_with(".ollama/models") || rest.starts_with(".lmstudio/models") { return false; }   // downloaded models, not settings
+    if let Some(g) = std::env::var_os("GEMINI_CLI_HOME").filter(|g| !g.is_empty()) {
+        let g = PathBuf::from(g).join(".gemini");
+        if p.starts_with(&g) || g.starts_with(p) { return true; }
+    }
+    if NAMES.iter().any(|n| top == *n || top.starts_with(&format!("{}.", n)) || top.starts_with(&format!("{}-", n))) { return true; }
+    for n in NAMES {
+        let link = h.join(n);
+        if !fs::symlink_metadata(&link).map(|m| m.file_type().is_symlink()).unwrap_or(false) { continue; }
+        if let Ok(real) = fs::canonicalize(&link) {
+            let me = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            if me.starts_with(&real) || real.starts_with(&me) { return true; }
+        }
+    }
+    top.starts_with('.') && rest.components().count() == 1 && fs::symlink_metadata(p).map(|m| m.is_file()).unwrap_or(false)
+}
+
 // Can a folder or file from the Storage map go on the cleanup list? Ok, or the reason it can't.
 // existing: checking something already on the list (so "already on the cleanup list" doesn't count).
 pub fn can_add(p: &Path, existing: bool) -> Result<(), String> {
@@ -1030,10 +1227,10 @@ pub fn can_add(p: &Path, existing: bool) -> Result<(), String> {
     if personal().iter().any(|k| k.starts_with(p)) { return Err("it holds your personal folders".into()); }
     // installed tools and app settings: removing anything inside breaks them; their known caches are separate items
     for t in [".config", ".local", ".rustup", ".cargo", ".dotnet", ".nvm", ".pyenv", ".sdkman", ".rbenv", ".mozilla",
-              ".thunderbird", ".var", "snap", ".steam", ".wine", ".pki", ".java",
-              ".claude", ".codex", ".gemini", ".cursor", ".vscode", ".copilot", ".continue", ".aider"] {
+              ".thunderbird", ".var", "snap", ".steam", ".wine", ".pki", ".java"] {
         if p.starts_with(h.join(t)) { return Err("part of an installed tool or app's settings".into()); }
     }
+    if is_home_settings(p, &h) { return Err("part of an installed tool or app's settings".into()); }
     if moved::touches(p) { return Err("part of an installed tool or app's settings".into()); }
     // a folder made right in your home (like ~/Work) usually holds your own files; hidden ones (~/.gradle) are app data
     if p.parent() == Some(h.as_path()) && !p.file_name().map(|n| n.to_string_lossy().starts_with('.')).unwrap_or(false) {

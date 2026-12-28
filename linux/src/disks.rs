@@ -145,11 +145,12 @@ pub fn lines(d: &Disks, cats: &[Cat], busy: bool) -> (Vec<Line>, u64) {
     let mut other = Line { name: "Elsewhere".into(), ..Default::default() };
     for c in cats {
         let ticked = c.clean_on();
-        let on = match ticked { Some(m) => m, None if !c.included() && !c.is_safe() && c.kind != Kind::Trash => &c.on, None => continue };
-        for (dev, (path, bytes)) in on {
+        let is_ticked = ticked.is_some();
+        let on = match ticked { Some(m) => m, None if !c.included() && !c.is_safe() && c.kind != Kind::Trash => vec![&c.on], None => continue };
+        for (dev, (path, bytes)) in on.into_iter().flatten() {
             let at = if d.made_up { At::Disk(if c.kind == Kind::Trash { 1 } else { 0 }) } else if d.list.is_empty() { At::Disk(0) } else { d.at(*dev, path) };
             let l = match at { At::Disk(i) => { let i = if i < all.len() { i } else { 0 }; &mut all[i] }, At::Memory => &mut memory, At::Elsewhere => &mut other };
-            if ticked.is_some() { l.ticked += bytes; } else { l.unticked += bytes; }
+            if is_ticked { l.ticked += bytes; } else { l.unticked += bytes; }
         }
     }
     let mut i = 0;

@@ -211,7 +211,10 @@ fn home_short(p: &std::path::Path) -> String {
     match p.strip_prefix(&h) { Ok(r) => format!("~/{}", r.display()), Err(_) => p.display().to_string() }
 }
 
-fn is_empty(c: &Cat) -> bool { c.refused().is_none() && c.scanned && c.bytes == 0 && c.files == 0 }
+fn is_empty(c: &Cat) -> bool { c.refused().is_none() && c.scanned && c.bytes == 0 && c.files == 0 && c.picks.is_empty() }
+
+// Tick all never empties the Trash along the way: that's a tick of its own (unless the Trash is all there is).
+fn tick_all_skips(cats: &[Cat], lvl: Level, c: &Cat) -> bool { c.kind == Kind::Trash && cats.iter().any(|x| x.level == lvl && x.kind != Kind::Trash && x.refused().is_none() && (x.bytes > 0 || x.files > 0)) }
 
 // four blocks of different sizes: a tiny picture of the Storage map, for its key
 fn map_icon() -> gtk::DrawingArea {
@@ -793,13 +796,21 @@ fn open_storage(u: &Rc<Ui>, start: Option<PathBuf>, drill: usize) {
     crate::storage::open(&u.win, cats, Rc::new(move || { reload(&u2); u2.status.set_text("Cleanup list updated. What you added is in Deep clean, unticked."); }), start, drill);
 }
 
+// The list built again. Deep clean ticks aren't saved, so they're carried over from the one on screen.
+fn rebuilt(old: &[Cat]) -> Vec<Cat> {
+    let mut cats = engine::build();
+    engine::settings::load(&mut cats);
+    for c in cats.iter_mut().filter(|c| !c.remembered() && c.refused().is_none()) {
+        if old.iter().any(|o| o.id == c.id && o.checked) { c.checked = true; }
+    }
+    cats
+}
+
 // Build the list again (after the cleanup list or protected folders changed) and measure it.
 fn reload(u: &Rc<Ui>) {
     {
         let mut st = u.st.borrow_mut();
-        let mut cats = engine::build();
-        engine::settings::load(&mut cats);
-        st.cats = cats;
+        st.cats = rebuilt(&st.cats);
         st.open = None;
     }
     u.panel_rev.set_reveal_child(false);
@@ -945,8 +956,9 @@ fn set_all(u: &Rc<Ui>, on: bool) {
     {
         let mut st = u.st.borrow_mut();
         let tier = st.tier;
+        let leave: Vec<String> = st.cats.iter().filter(|c| on && tick_all_skips(&st.cats, tier, c)).map(|c| c.id.clone()).collect();
         for c in st.cats.iter_mut().filter(|c| c.level == tier) {
-            if !is_empty(c) && c.refused().is_none() { c.checked = on; c.picks.clear(); c.pick_bytes = None; }
+            if !leave.contains(&c.id) && !is_empty(c) && c.refused().is_none() { c.checked = on; c.picks.clear(); c.pick_bytes = None; }
         }
         engine::settings::save(&st.cats);
     }
@@ -979,7 +991,7 @@ fn refresh_top(u: &Rc<Ui>) {
     u.beside2.set_text(&if st.pending > 0 { format!("{} of {} items", st.cats.iter().filter(|c| c.scanned).count(), st.cats.len()) }
                         else if not_ticked > 0 { format!("+ {} more you can check yourself", fmt(not_ticked)) } else { String::new() });
     top::refresh(u, &st.cats, st.pending > 0, freed.0);
-    let can_clean = st.pending == 0 && st.cats.iter().any(|c| c.checked && (c.bytes > 0 || c.files > 0) || c.partial() && c.pick_bytes.unwrap_or(0) > 0);
+    let can_clean = st.pending == 0 && st.cats.iter().any(|c| c.checked && (c.bytes > 0 || c.files > 0) || c.picks_go());
     u.sheen.set_visible(st.pending > 0 && !st.cleaning);
     if !st.cats.is_empty() { u.sheen_p.set(st.cats.iter().filter(|c| c.scanned).count() as f64 / st.cats.len() as f64); }
     u.clean.set_label(&if st.cleaning { "SHOW CLEANING".to_string() } else if st.pending > 0 { "SCANNING …".to_string() } else { format!("CLEAN {}", fmt(selected)) });
@@ -1027,7 +1039,7 @@ fn draw_rail(u: &Ui, da: &gtk::DrawingArea, cr: &gtk::cairo::Context, w: f64, h:
         let on = st.tier == lvl;
         let hot = hover == i as i32 && !on;
         let items: Vec<&Cat> = st.cats.iter().filter(|c| c.level == lvl).collect();
-        let total: u64 = items.iter().map(|c| c.bytes).sum();
+        let total: u64 = items.iter().map(|c| if c.plus() { c.clean_bytes() } else { c.bytes }).sum();
         let ticked: u64 = items.iter().filter(|c| c.included()).map(|c| c.clean_bytes()).sum();
         let n_items = items.iter().filter(|c| c.bytes > 0 || c.files > 0).count();
         let n_ticked = items.iter().filter(|c| c.included() && (c.bytes > 0 || c.files > 0)).count();
@@ -1158,9 +1170,11 @@ fn rail_click(u: &Rc<Ui>, x: f64, y: f64) {
 fn tick_section(u: &Rc<Ui>, lvl: Level) {
     let open_now = {
         let mut st = u.st.borrow_mut();
-        let all = st.cats.iter().filter(|c| c.level == lvl && c.refused().is_none() && (c.bytes > 0 || c.files > 0)).all(|c| c.checked);
+        let leave: Vec<String> = st.cats.iter().filter(|c| tick_all_skips(&st.cats, lvl, c)).map(|c| c.id.clone()).collect();
+        let all = st.cats.iter().filter(|c| c.level == lvl && !leave.contains(&c.id) && c.refused().is_none() && (c.bytes > 0 || c.files > 0)).all(|c| c.checked);
         let mut any = false;
         for c in st.cats.iter_mut().filter(|c| c.level == lvl && c.refused().is_none() && (c.bytes > 0 || c.files > 0)) {
+            if !all && leave.contains(&c.id) { continue; }
             c.checked = !all; c.picks.clear(); c.pick_bytes = None; any = true;
         }
         if !any { return; }
@@ -1299,7 +1313,11 @@ fn row(u: &Rc<Ui>, c: &Cat, empty: bool, open: bool) -> gtk::Box {
         } else {
             let sub = match c.refused() {
                 Some(why) => format!("Not cleaned: {}. Remove it from the list", why),
-                None => format!("{}{}", c.short, age),
+                None => {
+                    let with = if c.plus() { format!("  \u{00B7}  with {} of yours", c.pick_bytes.map(fmt).unwrap_or_else(|| "\u{2026}".to_string())) } else { String::new() };
+                    let stays = c.stay_line();
+                    format!("{}{}{}{}", c.short, with, if stays.is_empty() { stays } else { format!("  \u{00B7}  {}", stays) }, age)
+                }
             };
             let s = label(&sub, "row-sub");
             s.set_ellipsize(gtk::pango::EllipsizeMode::End);
@@ -1310,12 +1328,14 @@ fn row(u: &Rc<Ui>, c: &Cat, empty: bool, open: bool) -> gtk::Box {
     let sizes = gtk::Box::new(gtk::Orientation::Vertical, 3);
     let size_text = if !c.scanned { "\u{2026}".to_string() }
                     else if partial { c.pick_bytes.map(fmt).unwrap_or_else(|| "\u{2026}".to_string()) }
-                    else { fmt(c.bytes) };
+                    else if empty && c.stay() >= 1 << 20 { if c.yours == 0 { c.stay_line() } else { format!("{} may be yours", fmt(c.stay())) } }   // nothing to clean, but something stays
+                    else { fmt(if c.checked { c.clean_bytes() } else { c.bytes }) };
     let size = label(&size_text, "row-size");
     size.set_xalign(1.0);
     sizes.append(&size);
     if !empty {
-        let second = if partial { "ticked".to_string() } else { format!("{} file{}", c.files, if c.files == 1 { "" } else { "s" }) };
+        let n = c.files + if c.picks_go() { c.pick_files } else { 0 };
+        let second = if partial { "ticked".to_string() } else { format!("{} file{}", n, if n == 1 { "" } else { "s" }) };
         let f = label(&second, "row-sub");
         f.set_xalign(1.0);
         sizes.append(&f);
@@ -1538,9 +1558,7 @@ fn fill_panel_now(u: &Rc<Ui>) {
             {
                 let mut st = uu.st.borrow_mut();
                 st.open = None;
-                let mut cats = engine::build();
-                engine::settings::load(&mut cats);
-                st.cats = cats;
+                st.cats = rebuilt(&st.cats);
             }
             uu.panel_rev.set_reveal_child(false);
             uu.status.set_text(&format!("Removed from the cleanup list: {}", name));
@@ -1610,7 +1628,7 @@ fn scan(u: &Rc<Ui>, ids: Option<Vec<String>>) {
             let c = match q.lock().ok().and_then(|mut g| g.pop_front()) { Some(c) => c, None => break };
             let mut cnt = Counter::default();
             engine::process(&c, false, false, &mut cnt);
-            let picked = if c.partial() {
+            let picked = if !c.picks.is_empty() {
                 let mut pc = Counter::default();
                 engine::process_picks(&c, false, false, &mut pc);
                 Some(pc)
@@ -1629,7 +1647,7 @@ fn scan(u: &Rc<Ui>, ids: Option<Vec<String>>) {
             let mut st = uu.st.borrow_mut();
             if newest {
                 if let Some(c) = st.cats.iter_mut().find(|c| c.id == id) {
-                    c.files = all.files; c.bytes = all.bytes; c.on = all.on; c.scanned = true;
+                    c.files = all.files; c.bytes = all.bytes; c.on = all.on; c.yours = all.yours; c.kept = all.kept; c.scanned = true;
                     match picked {
                         Some(p) => { c.pick_files = p.files; c.pick_bytes = Some(p.bytes); c.pick_on = p.on; }
                         None => { c.pick_files = 0; c.pick_bytes = None; c.pick_on = Default::default(); }
@@ -1642,6 +1660,7 @@ fn scan(u: &Rc<Ui>, ids: Option<Vec<String>>) {
             let pending = uu.st.borrow().pending;
             let freed = engine::history::total();
             uu.status.set_text(&if pending > 0 { format!("Measuring {}\u{2026}", last) }
+                               else if engine::keep::unread() { engine::keep::UNREAD.to_string() }
                                else if freed.1 == 0 { "Quick clean is ticked for you: press Clean, check the list, and it's done.".to_string() }
                                else { "Scan done.  Click a row to see what it is.  Nothing is deleted until you press Clean.".to_string() });
             refresh(&uu);
@@ -1684,12 +1703,20 @@ fn confirm(u: &Rc<Ui>) {
     { let st = u.st.borrow(); if st.cleaning || st.pending > 0 { return; } }   // never while a changed item is being measured
     // frozen copies; a partly picked item counts only what you picked
     let sel: Vec<Cat> = u.st.borrow().cats.iter()
-        .filter(|c| c.refused().is_none() && (c.checked && (c.bytes > 0 || c.files > 0) || c.partial() && c.pick_bytes.unwrap_or(0) > 0))
-        .map(|c| {
-            let mut s = c.clone();
-            if c.partial() { s.bytes = c.pick_bytes.unwrap_or(0); s.files = c.pick_files; s.name = if c.by_chat { crate::chats::pick_name(c) } else { format!("{} (your picks)", c.name) }; }
-            s.freeze();   // what's kept now stays kept for this whole clean
-            s
+        .filter(|c| c.refused().is_none() && (c.checked && (c.bytes > 0 || c.files > 0) || c.picks_go()))
+        .flat_map(|c| {
+            // a ticked item with some of your own files ticked too is two entries: its leftovers are simply deleted, your
+            // files go to the Trash
+            let mut out = Vec::new();
+            if c.checked && (c.bytes > 0 || c.files > 0) { let mut s = c.clone(); s.picks.clear(); out.push(s); }
+            if c.picks_go() {
+                let mut s = c.clone();
+                s.checked = false; s.bytes = c.pick_bytes.unwrap_or(0); s.files = c.pick_files;
+                s.name = if c.by_chat { crate::chats::pick_name(c) } else { format!("{} (your picks)", c.name) };
+                out.push(s);
+            }
+            for s in out.iter_mut() { s.freeze(); }   // what's kept now stays kept for this whole clean
+            out
         })
         .collect();
     if sel.is_empty() { return; }
@@ -1699,22 +1726,27 @@ fn confirm(u: &Rc<Ui>) {
     v.add_css_class("chassis");
     v.set_margin_start(26); v.set_margin_end(26); v.set_margin_top(22); v.set_margin_bottom(22);
     v.append(&label(&format!("Clean {}?", fmt(total)), "confirm-title"));
-    for lvl in ORDER {
-        let mut items: Vec<&Cat> = sel.iter().filter(|c| c.level == lvl).collect();
+    // what comes back, what doesn't, and what can't be undone
+    let work = sel.iter().any(|c| c.work() && c.kind != Kind::Trash);
+    let part = |c: &Cat| if !c.work() { 0 } else if c.kind == Kind::Trash { 2 } else { 1 };
+    let mut work_head: Option<gtk::Label> = None;
+    for at in 0..3 {
+        let mut items: Vec<&Cat> = sel.iter().filter(|c| part(c) == at).collect();
         if items.is_empty() { continue; }
         items.sort_by(|a, b| b.bytes.cmp(&a.bytes));
-        let h = label(&engine::tier_name(lvl).to_uppercase(), "confirm-head"); h.set_margin_top(10);
+        let h = label(match at { 0 => if work { "COMES BACK \u{00B7} DELETED" } else { "COMES BACK" }, 1 => "", _ => "CAN'T BE UNDONE \u{00B7} DELETED FOR GOOD" }, "confirm-head"); h.set_margin_top(10);
         v.append(&h);
+        if at == 1 { work_head = Some(h.clone()); }
         for c in items.iter().take(4) { v.append(&confirm_row(&c.name, &fmt(c.bytes))); }
         if items.len() > 4 {
             let rest: u64 = items.iter().skip(4).map(|c| c.bytes).sum();
             v.append(&confirm_row(&format!("+ {} more", items.len() - 4), &fmt(rest)));
         }
     }
-    // how everything ticked goes, Quick clean included: deleted for good unless you choose the Trash
-    let only_safe = sel.iter().all(|c| c.is_safe());
-    let to_trash = Rc::new(Cell::new(false));
-    let how = label("How to clean", "confirm-how"); how.set_margin_top(14);
+    // tools' files come back, so they're deleted; anything that could be work starts on the Trash every time
+    let only_safe = sel.iter().all(|c| !c.work());
+    let to_trash = Rc::new(Cell::new(work));
+    let how = label(if work { "What won't come back" } else { "How to clean" }, "confirm-how"); how.set_margin_top(14);
     v.append(&how);
     let toggles = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     let del = key("permanently delete", &[]);
@@ -1741,10 +1773,12 @@ fn confirm(u: &Rc<Ui>) {
         Rc::new(move || {
             let trash = t.get();
             if trash { bin.add_css_class("on"); del.remove_css_class("on"); } else { del.add_css_class("on"); bin.remove_css_class("on"); }
-            hint.set_text(&if trash { "Everything goes to the Trash, so you can restore it. That space comes back only when you empty the Trash.".to_string() }
+            if let Some(h) = &work_head { h.set_text(if trash { "WON'T COME BACK \u{00B7} TO THE TRASH" } else { "WON'T COME BACK \u{00B7} DELETED FOR GOOD" }); }
+            hint.set_text(&if trash && work { "What won't come back goes to the Trash, so you can restore it. Its space is freed when you empty the Trash.".to_string() }
+                          else if trash { "Everything goes to the Trash, so you can restore it. That space comes back only when you empty the Trash.".to_string() }
                           else { format!("{}Everything is deleted permanently and can't be restored. The space comes back straight away.",
                                          if only_safe { "These are caches and leftovers that rebuild. " } else { "" }) });
-            ok.set_label(&if !trash { format!("PERMANENTLY DELETE {}", fmt(total)) } else { format!("MOVE {} TO TRASH", fmt(total)) });
+            ok.set_label(&if trash && work { format!("CLEAN {}", fmt(total)) } else if !trash { format!("PERMANENTLY DELETE {}", fmt(total)) } else { format!("MOVE {} TO TRASH", fmt(total)) });
         })
     };
     (*show)();
@@ -2301,6 +2335,7 @@ fn start_clean(u: &Rc<Ui>, sel: Vec<Cat>, to_trash: bool) {
     }
 
     let cleaned_ids: Vec<String> = sel.iter().map(|c| c.id.clone()).collect();   // their picks are for this clean only
+    for c in u.st.borrow_mut().cats.iter_mut().filter(|c| !c.remembered() && !cleaned_ids.contains(&c.id)) { c.checked = false; }   // ticked, but nothing in it to clean now
     let (tx, rx) = mpsc::channel::<Msg>();
     let c3 = cancel.clone();
     let home_t = home_s.clone();
@@ -2309,6 +2344,7 @@ fn start_clean(u: &Rc<Ui>, sel: Vec<Cat>, to_trash: bool) {
         let user: Vec<&Cat> = sel.iter().filter(|c| !c.admin).collect();
         let admin: Vec<&Cat> = sel.iter().filter(|c| c.admin).collect();
         let n = sel.len();
+        let any_work = sel.iter().any(|c| c.work() && c.kind != Kind::Trash);
         for (i, c) in user.iter().enumerate() {
             if c3.load(Ordering::Relaxed) { break; }
             let _ = tx.send(Msg::Current(format!("Cleaning  \u{00B7}  item {} of {}  \u{00B7}  {}", i + 1, n, c.name)));
@@ -2318,7 +2354,7 @@ fn start_clean(u: &Rc<Ui>, sel: Vec<Cat>, to_trash: bool) {
                 let head = if !ok { "skip".to_string() } else if bin { format!("trash {:>8}", fmt(size)) } else { format!("del  {:>8}", fmt(size)) };
                 let _ = t2.send(Msg::Line(format!("{}  {}", head, home_short(p))));
             }));
-            engine::process(c, true, to_trash, &mut cnt);   // Quick clean too; the engine keeps the Trash item and journal deleting
+            engine::process(c, true, c.goes_to_trash(to_trash, any_work), &mut cnt);   // Quick clean too; the engine keeps the Trash item and journal deleting
             bytes += cnt.bytes; trashed += cnt.trashed; files += cnt.files; skipped += cnt.skipped;
             let _ = tx.send(Msg::Totals(bytes, trashed, files, skipped));
             let _ = tx.send(Msg::Freed(c.name.clone(), cnt.bytes, cnt.trashed, false));
@@ -2412,7 +2448,10 @@ fn start_clean(u: &Rc<Ui>, sel: Vec<Cat>, to_trash: bool) {
             {
                 let mut st = uu.st.borrow_mut();
                 st.cleaning = false;
-                for c in st.cats.iter_mut().filter(|c| cleaned_ids.contains(&c.id)) { c.picks.clear(); c.pick_bytes = None; }
+                for c in st.cats.iter_mut().filter(|c| cleaned_ids.contains(&c.id)) {
+                    c.picks.clear(); c.pick_bytes = None;
+                    if !c.remembered() { c.checked = false; }   // Deep clean ticks are for one clean
+                }
             }
             uu.status.set_text("Cleaning finished. The list is being measured again.");
             if !test_run(&uu) { crate::stats::maybe_send(true); }   // the total now includes this clean (only if you said yes)

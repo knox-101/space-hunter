@@ -34,10 +34,10 @@ hand as above; it keeps your settings, and updates install by themselves after t
 - **Explains each one**: click a row to see what the files are and what you'd lose. Things that fill up over time
   (Temp, logs, Downloads) let you choose "only older than N" or "everything".
 - **Lists the files**, biggest first, before anything is deleted. Untick what should always stay, or tick only the
-  ones you want gone. Old AI chats show by name, and the Recycle Bin / Trash shows what's in it.
+  ones you want gone. In Temp, anything that isn't a known leftover may be yours: it stays until you tick it. Old AI chats show by name, and the Recycle Bin / Trash shows what's in it.
 - **Counts every disk**: free space now and after cleaning, for each one.
-- **Asks before cleaning**. **Permanently delete** is chosen to start with, and **Recycle Bin / Trash** is one click
-  away, for any clean. It shows each file as it goes; at the end your drive appears as a ring, the space you freed
+- **Asks before cleaning**. Caches and leftovers that come back by themselves are deleted. Anything that may be your
+  work goes to the **Recycle Bin / Trash** unless you choose otherwise. It shows each file as it goes; at the end your drive appears as a ring, the space you freed
   crumbles out of it, and a short list says what went.
   Cleaning runs in its own window, so you can keep looking around. On Linux, system folders such as downloaded
   updates ask for your password once.

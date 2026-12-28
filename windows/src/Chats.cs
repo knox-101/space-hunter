@@ -386,7 +386,7 @@ namespace SpaceHunter
                     bool on = PileOn(l.Pile), some = on ? mine.Any(Kept) : mine.Any(RowOn);
                     Box(g, 6, y + 15, n == 0 ? 0 : on && !some ? 2 : some ? 1 : 0);
                     string name = l.Pile == Pile.Helpers ? "Logs AI helpers made while working" : l.Pile == Pile.Extras ? "Undo history and saved results" : n + (n == 1 ? " old chat" : " old chats");
-                    string sub = l.Pile == Pile.Helpers ? "Your chats stay. You'll hardly ever need these." : l.Pile == Pile.Extras ? "Your chats stay. You lose undo for old AI edits." : "Once deleted, you can't reopen these.";
+                    string sub = l.Pile == Pile.Helpers ? "Your chats stay. You'll hardly ever need these." : l.Pile == Pile.Extras ? "Your chats stay. You lose undo for old AI edits." : "They go to the Recycle Bin until you empty it.";
                     string size = Engine.Fmt(old); var sm = g.MeasureString(size, fPile);
                     using (var b = new SolidBrush(Theme.Ink)) { g.DrawString(name, fPile, b, new RectangleF(30, y + 4, w - 58 - sm.Width, 21), nowrap); g.DrawString(size, fPile, b, w - sm.Width - 22, y + 12); }
                     using (var b = new SolidBrush(l.Pile == Pile.Chats ? Theme.OrangeDeep : Theme.Soft)) g.DrawString(sub, fSub, b, new RectangleF(30, y + 23, w - 58 - sm.Width, 18), nowrap);

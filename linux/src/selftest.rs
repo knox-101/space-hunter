@@ -91,13 +91,72 @@ fn checks(home: &Path, claude: &Path) -> bool {
     // your own files lying loose in Temp
     let r = home.join("w/temp");
     let own = ["note.txt", "clip.webm", "clip.WMV", "clip.mpg", "photo.jpg"];
-    for f in own.iter().chain(["left.tmp", "sub/note.txt"].iter()) { put(&r.join(f), "x", 5); }
+    for f in own.iter().chain(["left.tmp", "pip-install-9/mod.py", "part.f3z", "Makefile", "npm-demo-app/src/app.js", "sub/note.txt", "claude-1000/p/s/a.json", "codex-x/ready", "site/.git/objects/ab", "site/src/Makefile", "site/x.tmp"].iter()) { put(&r.join(f), "x", 5); }
     let mut c = cat(&r, true);
-    c.own_files_stay = true;
+    c.own_files_stay = true; c.leftovers = vec!["*.tmp".into(), "pip-install-*/".into(), "npm-#-*/".into()];
+    let refs = r.join("site/.git/refs");
+    let _ = std::fs::create_dir_all(&refs);
     check("own files in Temp aren't counted", measure(&c).files == 2);
     clean(&c);
     check("own files in Temp stay", own.iter().all(|f| r.join(f).exists()));
-    check("leftovers in Temp go", !r.join("left.tmp").exists() && !r.join("sub").exists());
+    check("documents in Temp's folders stay, and so do AI tools' working folders", ["sub/note.txt", "claude-1000/p/s/a.json", "codex-x/ready", "site/.git/objects/ab", "site/src/Makefile", "site/x.tmp", "part.f3z", "Makefile", "npm-demo-app/src/app.js"].iter().all(|f| r.join(f).exists()));
+    check("a git project in Temp keeps its empty folders", refs.exists());
+    check("leftovers in Temp go", !r.join("left.tmp").exists() && !r.join("pip-install-9").exists());
+    // your own files, ticked while the item stays ticked
+    put(&r.join("again.tmp"), "x", 5);
+    c.checked = true; c.comes_back = true;
+    let rows = inside::list(&c, &r);
+    if let (Some(site), Some(junk)) = (rows.iter().find(|e| e.name == "site").cloned(), rows.iter().find(|e| e.name == "again.tmp").cloned()) {
+        let empty = Kids::new();
+        let tops = HashMap::new();
+        check("in a ticked item leftovers are ticked and your folder isn't", inside::is_on(&c, &junk, &[]) && !inside::is_on(&c, &site, &[]));
+        check("your folder can be ticked, and isn't put on the kept list", inside::click(&mut c, &site, &empty, &tops) == Did::Picked && c.checked && c.picks.contains(&site.path) && !custom::is_skipped(&site.path, &custom::skip()));
+    } else { check("Temp's list shows its files", false); }
+    let all = measure(&c);
+    let mut picked = Counter::default();
+    engine::process_picks(&c, false, false, &mut picked);
+    c.bytes = all.bytes; c.pick_bytes = Some(picked.bytes);
+    check("both are counted, once, and what may be yours is measured", all.files == 1 && picked.files > 0 && all.yours > picked.bytes && c.clean_bytes() == all.bytes + picked.bytes && c.work());
+    clean(&c);
+    check("the item's own clean leaves your files", !r.join("again.tmp").exists() && r.join("site/src/Makefile").exists());
+    c.checked = false;
+    clean(&c);
+    check("your ticked folder goes, the rest stays", !r.join("site").exists() && r.join("note.txt").exists());
+    // what you kept is measured, and a list that can't be read stops the cleaning
+    c.checked = true; c.picks.clear();
+    put(&r.join("mine/a.bin"), "x", 5); put(&r.join("more.tmp"), "x", 5);
+    let mine = r.join("mine").to_string_lossy().to_string();
+    keep::add(&mine);
+    check("a protected folder's size is shown", measure(&c).kept > 0);
+    let list = engine::config_dir().join("keep.txt");
+    let saved = fs::read(&list).unwrap_or_default();
+    let _ = fs::write(&list, [0xff, 0xfe, 0xfd]);   // unreadable for anyone, root too
+    check("a list that can't be read is noticed", keep::unread());
+    clean(&c);
+    check("then nothing is cleaned", r.join("more.tmp").exists() && r.join("mine/a.bin").exists());
+    let later = r.join("later").to_string_lossy().to_string();
+    keep::add(&later);
+    let _ = fs::write(&list, saved);
+    check("nothing on the list is lost, and the change made meanwhile joins it", !keep::unread() && keep::all().contains(&mine) && keep::all().contains(&later));
+    keep::remove(&mine); keep::remove(&later);
+    let j = home.join("w/jetbrains");
+    for f in ["LocalHistory/changes", "idx"] { put(&j.join(f), "x", 5); }
+    let mut t = cat(&j, true);
+    t.comes_back = true; t.keep_inside = vec!["LocalHistory".into()];
+    clean(&t);
+    check("an editor's local history stays, its cache goes", j.join("LocalHistory/changes").exists() && !j.join("idx").exists());
+    for f in ["A/LocalHistory/x", "B/LocalHistory/x", "B/idx"] { put(&j.join(f), "x", 5); }
+    t.checked = false; t.picks = [j.join("A/LocalHistory"), j.join("B")].into_iter().collect();
+    clean(&t);
+    check("only the history you picked goes, not the one beside it", !j.join("A/LocalHistory").exists() && j.join("B/LocalHistory/x").exists() && !j.join("B/idx").exists());
+    let (lone, bin) = (home.join("w/lone"), home.join("w/bin"));
+    put(&lone.join("in/one file.txt"), "hello", 5);
+    check("a folder is copied to the Trash whole", engine::home_trash(&lone, &bin).is_ok() && !lone.exists() && std::fs::read_to_string(bin.join("files/lone/in/one file.txt")).ok().as_deref() == Some("hello")
+        && std::fs::read_to_string(bin.join("info/lone.trashinfo")).unwrap_or_default().contains("Path=/"));
+    let w = cat(&j, true);
+    check("in one clean, work goes to the Trash and tools' files are deleted", w.goes_to_trash(true, true) && !t.goes_to_trash(true, true) && !w.remembered());
+    check("everything ticked for you comes back by itself", engine::build().iter().all(|c| c.level != engine::Level::Safe || c.comes_back));
+    for n in [".claude.json", ".openclaw/workspace", ".gemini/tmp", ".kiro/sessions", ".local/share/muse/sessions"] { check(&format!("{} can't be added", n), engine::can_add(&home.join(n), false).is_err()); }
 
     // folders you've moved
     check("a moved folder is found", moved::of("CLAUDE").as_deref() == Some(claude));

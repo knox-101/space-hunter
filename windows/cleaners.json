@@ -4,7 +4,7 @@
     {
       "id": "temp",
       "name": "Your Temp folder",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "1h",
       "paths": [
         "%TEMP%"
@@ -12,7 +12,16 @@
       "note": "Apps' scratch files",
       "short": "Apps recreate what they need",
       "plain": "Files apps made while working and left behind.",
-      "ownFilesStay": true,
+      "leftovers": [
+        "*.tmp", "*.temp", "*.log", "*.etl", "*.dmp", "*.mdmp", "*.hdmp", "*.wer", "*.cvr", "*.ses", "*.pma", "*.crdownload",
+        "*.partial", "*.cab", "*.msi", "*.msp", "*.msu", "*.exe", "*.dll", "claude-*-cwd", "__PSScriptPolicyTest_*",
+        "playwright-artifacts-*/", "playwright_*dev_profile-*/", "puppeteer_dev_*/", "scoped_dir#_#/", "chrome_BITS_*/",
+        "chrome_url_fetcher_*/", "chrome_Unpacker_*/", "msedge_BITS_*/", "msedge_url_fetcher_*/", "edge_BITS_*/",
+        "node-compile-cache/", "npm-#-*/", "yarn--#-*/", "go-build#/", "hsperfdata_*/", "pip-install-*/", "pip-unpack-*/",
+        "pip-build-*/", "pip-req-*/", "pip-ephem-*/", "pip-wheel-*/", "pip-modern-metadata-*/", "pip-uninstall-*/", "_MEI#/",
+        "is-?????.tmp/", "ns??*.tmp/", "winget/", "acrord32_*/", "acrobat_sbx*/", "vscode-update-*/", "vscode-stable-*/",
+        "NuGetScratch*/", "VSTelem*/", "DiagOutputDir/"
+      ],
       "titles": [
         "playwright-artifacts-*|Test browser leftovers",
         "playwright_*dev_profile-*|Test browser leftovers",
@@ -51,14 +60,14 @@
       ],
       "keep": "Safe to delete. Apps make new ones when they need them.",
       "what": "Scratch files that apps write while they work: installers unpacking, browsers, Office, and AI agents such as Claude Code or Codex, which write a lot of temporary output.",
-      "deletes": "Files in your Temp folder not changed within the age you set. Files still open are skipped without any dialog. Documents, photos and videos lying directly in it are left alone; ones inside its folders are not.",
+      "deletes": "Known leftovers only: loose temporary files, logs and setup files, and folders that installers, browsers and package tools unpacked. In-use files and anything newer than the age you set are skipped. Anything else may be yours, so it stays until you pick it by hand.",
       "safe": "Yes. Windows' own Disk Cleanup empties this folder too. The age rule protects files from tools running right now.",
-      "after": "Apps recreate what they need. Nothing you saved lives here."
+      "after": "Apps recreate what they need."
     },
     {
       "id": "wintemp",
       "name": "Windows Temp",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "1h",
       "admin": true,
       "paths": [
@@ -67,14 +76,24 @@
       "note": "System scratch files",
       "short": "Apps recreate what they need",
       "what": "The same idea as your Temp folder, but used by Windows services and installers running as the system.",
-      "deletes": "Files in C:\\Windows\\Temp older than the age you set. In-use files are skipped.",
+      "deletes": "Known leftovers only: loose temporary files, logs and setup files, and folders that installers, browsers and package tools unpacked. In-use files and anything newer than the age you set are skipped. Anything else may be yours, so it stays until you pick it by hand.",
       "safe": "Yes. Windows' Disk Cleanup does the same.",
-      "after": "Nothing visible changes."
+      "after": "Nothing visible changes.",
+      "leftovers": [
+        "*.tmp", "*.temp", "*.log", "*.etl", "*.dmp", "*.mdmp", "*.hdmp", "*.wer", "*.cvr", "*.ses", "*.pma", "*.crdownload",
+        "*.partial", "*.cab", "*.msi", "*.msp", "*.msu", "*.exe", "*.dll", "claude-*-cwd", "__PSScriptPolicyTest_*",
+        "playwright-artifacts-*/", "playwright_*dev_profile-*/", "puppeteer_dev_*/", "scoped_dir#_#/", "chrome_BITS_*/",
+        "chrome_url_fetcher_*/", "chrome_Unpacker_*/", "msedge_BITS_*/", "msedge_url_fetcher_*/", "edge_BITS_*/",
+        "node-compile-cache/", "npm-#-*/", "yarn--#-*/", "go-build#/", "hsperfdata_*/", "pip-install-*/", "pip-unpack-*/",
+        "pip-build-*/", "pip-req-*/", "pip-ephem-*/", "pip-wheel-*/", "pip-modern-metadata-*/", "pip-uninstall-*/", "_MEI#/",
+        "is-?????.tmp/", "ns??*.tmp/", "winget/", "acrord32_*/", "acrobat_sbx*/", "vscode-update-*/", "vscode-stable-*/",
+        "NuGetScratch*/", "VSTelem*/", "DiagOutputDir/", "{*}/"
+      ]
     },
     {
       "id": "run",
       "name": "Run box (Win+R) history",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "kind": "run-history",
       "age": "0",
       "note": "Privacy, not space",
@@ -87,7 +106,7 @@
     {
       "id": "wu",
       "name": "Windows Update downloads",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "1h",
       "admin": true,
       "paths": [
@@ -103,7 +122,7 @@
     {
       "id": "delivery",
       "name": "Delivery Optimization files",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "1h",
       "admin": true,
       "paths": [
@@ -120,7 +139,7 @@
     {
       "id": "winlogs",
       "name": "Windows log files",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "1d",
       "admin": true,
       "paths": [
@@ -139,7 +158,7 @@
     {
       "id": "dumps",
       "name": "Crash dumps & error reports",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "0",
       "paths": [
         "%LOCALAPPDATA%\\CrashDumps",
@@ -159,7 +178,7 @@
     {
       "id": "thumbs",
       "name": "Thumbnail & icon cache",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "0",
       "paths": [
         "%LOCALAPPDATA%\\Microsoft\\Windows\\Explorer"
@@ -174,7 +193,7 @@
     {
       "id": "shaders",
       "name": "Graphics shader caches",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "0",
       "paths": [
         "%LOCALAPPDATA%\\NVIDIA\\DXCache",
@@ -195,7 +214,7 @@
     {
       "id": "gpuinstallers",
       "name": "Graphics driver installer leftovers",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "1d",
       "admin": true,
       "paths": [
@@ -213,7 +232,7 @@
     {
       "id": "browsers",
       "name": "Browser caches",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "0",
       "paths": [
         "%LOCALAPPDATA%\\Google\\Chrome\\User Data\\*\\Cache",
@@ -247,7 +266,7 @@
     {
       "id": "chat",
       "name": "Chat app caches",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "0",
       "paths": [
         "%APPDATA%\\discord\\Cache",
@@ -268,7 +287,7 @@
     {
       "id": "applogs",
       "name": "App logs (e.g. OneDrive, Zoom)",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "1d",
       "paths": [
         "%LOCALAPPDATA%\\Microsoft\\OneDrive\\logs",
@@ -285,7 +304,7 @@
     {
       "id": "launchers",
       "name": "Game launcher caches (e.g. Epic, Battle.net)",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "0",
       "paths": [
         "%LOCALAPPDATA%\\EpicGamesLauncher\\Saved\\webcache*",
@@ -303,7 +322,7 @@
     {
       "id": "adobe",
       "name": "Adobe media cache",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "0",
       "paths": [
         "%APPDATA%\\Adobe\\Common\\Media Cache Files",
@@ -319,7 +338,7 @@
     {
       "id": "claudecache",
       "name": "AI app caches & logs (e.g. Claude)",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "0",
       "paths": [
         "%LOCALAPPDATA%\\Claude-Data\\claude_*\\Cache",
@@ -360,7 +379,7 @@
     {
       "id": "vscode",
       "name": "Code editor caches & logs",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "0",
       "paths": [
         "%APPDATA%\\Code\\Cache",
@@ -378,12 +397,13 @@
       "what": "VS Code, Cursor and Windsurf keep a web cache, compiled-code cache and logs.",
       "deletes": "Cache, CachedData, Code Cache, GPUCache and logs.",
       "safe": "Yes. Extensions, settings and your projects are untouched.",
-      "after": "The editor rebuilds its caches on the next start."
+      "after": "The editor rebuilds its caches on the next start.",
+      "keepInside": ["History", "Backups", "workspaceStorage"]
     },
     {
       "id": "ide",
       "name": "IDE caches & logs (e.g. JetBrains)",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "0",
       "paths": [
         "%LOCALAPPDATA%\\JetBrains\\*\\caches",
@@ -400,12 +420,13 @@
       "what": "IntelliJ IDEA, PyCharm, Android Studio and other JetBrains-based IDEs keep caches, a search index of your projects, temporary files and logs. Old IDE versions leave theirs behind.",
       "deletes": "The caches, index, tmp and log folders. Settings, plugins and your projects are untouched.",
       "safe": "Yes. Close the IDE first.",
-      "after": "The IDE re-indexes your projects the next time you open them, which takes a few minutes."
+      "after": "The IDE re-indexes your projects the next time you open them, which takes a few minutes.",
+      "keepInside": ["LocalHistory"]
     },
     {
       "id": "npm",
       "name": "npm download cache",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "0",
       "paths": [
         "%LOCALAPPDATA%\\npm-cache\\_cacache",
@@ -421,7 +442,7 @@
     {
       "id": "yarn",
       "name": "Yarn download cache",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "0",
       "paths": [
         "%LOCALAPPDATA%\\Yarn\\Cache"
@@ -436,7 +457,7 @@
     {
       "id": "pip",
       "name": "pip / uv download cache",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "0",
       "paths": [
         "%LOCALAPPDATA%\\pip\\cache",
@@ -452,7 +473,7 @@
     {
       "id": "gobuild",
       "name": "Go build cache",
-      "level": "safe",
+      "level": "safe", "comesBack": true,
       "age": "0",
       "paths": [
         "%LOCALAPPDATA%\\go-build"
@@ -488,7 +509,7 @@
     {
       "id": "prefetch",
       "name": "Prefetch",
-      "level": "review",
+      "level": "review", "comesBack": true,
       "age": "0",
       "admin": true,
       "paths": [
@@ -506,7 +527,7 @@
     {
       "id": "media",
       "name": "Steam & Spotify caches",
-      "level": "review",
+      "level": "review", "comesBack": true,
       "age": "0",
       "paths": [
         "%LOCALAPPDATA%\\Steam\\htmlcache",
@@ -525,7 +546,7 @@
     {
       "id": "vm",
       "name": "Claude Cowork's virtual computer",
-      "level": "review",
+      "level": "review", "comesBack": true,
       "age": "0",
       "paths": [
         "%LOCALAPPDATA%\\Claude-Data\\claude_*\\vm_bundles",
@@ -536,30 +557,20 @@
       "short": "Re-downloads (~10 GB) when next needed",
       "plain": "For Claude Cowork.",
       "used": "claudevm.bundle\\sessiondata.vhdx|Its work disk last changed",
-      "keep": "Fine to delete if you don't use Cowork, but Claude may download it again. Files saved only inside it are lost.",
+      "keep": "Fine to delete if you don't use Cowork, but Claude may download it again. Its work disk always stays.",
       "what": "Some AI desktop apps run agent tasks inside a Linux virtual machine (for example Claude's Cowork). Its disk image can be around 10 GB.",
-      "deletes": "The virtual-machine image folders.",
-      "names": {
-        "claudevm.bundle": "Cowork's virtual computer|The system Claude runs its tasks in",
-        "rootfs.vhdx": "Its system disk|Downloads again",
-        "rootfs.vhdx.zst": "The system disk, as downloaded",
-        "sessiondata.vhdx": "Its work disk|May hold files that don't come back",
-        "vmlinuz": "Start-up file|Downloads again",
-        "initrd": "Start-up file|Downloads again"
-      },
-      "safe": "Mostly, but costly: the app downloads the system again, often at its next start. Your Cowork chats are kept elsewhere, but files a task left only inside the machine don't come back. Quit the app first; while it runs, the image is locked and skipped.",
-      "after": "The first agent task afterwards waits for the download."
+      "deletes": "The virtual computer's system files. Its work disk is never touched.",
+      "names": {"claudevm.bundle": "Cowork's virtual computer|The system Claude runs its tasks in", "rootfs.vhdx": "Its system disk|Downloads again", "rootfs.vhdx.zst": "The system disk, as downloaded", "sessiondata.vhdx": "Its work disk|May hold your files: stays", "vmlinuz": "Start-up file|Downloads again", "initrd": "Start-up file|Downloads again"},
+      "safe": "Yes, but costly: the app downloads the system again, often at its next start. The work disk, which may hold files a task left inside, always stays. Quit the app first; while it runs, the files are locked and skipped.",
+      "after": "The first agent task afterwards waits for the download.",
+      "keepInside": ["sessiondata.vhdx"]
     },
     {
       "id": "hf",
       "name": "Downloaded AI models",
-      "level": "review",
+      "level": "review", "comesBack": true,
       "age": "0",
-      "paths": [
-        "%USERPROFILE%\\.cache\\huggingface",
-        "%USERPROFILE%\\.cache\\torch",
-        "%MOVED_HF%\\hub"
-      ],
+      "paths": ["%USERPROFILE%\\.cache\\huggingface\\hub", "%USERPROFILE%\\.cache\\huggingface\\xet", "%USERPROFILE%\\.cache\\torch\\hub", "%MOVED_HF%\\hub"],
       "note": "Downloaded AI models",
       "short": "Models re-download when used",
       "plain": "AI models and data that Python tools downloaded.",
@@ -576,7 +587,7 @@
     {
       "id": "codex",
       "name": "AI tool runtimes (e.g. Codex)",
-      "level": "review",
+      "level": "review", "comesBack": true,
       "age": "0",
       "paths": [
         "%USERPROFILE%\\.cache\\codex-runtimes"
@@ -611,7 +622,7 @@
     {
       "id": "playwright",
       "name": "Browser-automation browsers",
-      "level": "review",
+      "level": "review", "comesBack": true,
       "age": "0",
       "paths": [
         "%LOCALAPPDATA%\\ms-playwright"
@@ -623,12 +634,13 @@
       "what": "Chromium, Firefox and WebKit builds downloaded for browser-automation tools, which AI agents often use.",
       "deletes": "Everything in ms-playwright.",
       "safe": "Yes, if no browser automation is running right now.",
-      "after": "Tools download the browsers again when they next need them."
+      "after": "Tools download the browsers again when they next need them.",
+      "keepInside": ["mcp-*"]
     },
     {
       "id": "pnpm",
       "name": "pnpm package store",
-      "level": "review",
+      "level": "review", "comesBack": true,
       "age": "0",
       "paths": [
         "%LOCALAPPDATA%\\pnpm\\store"
@@ -643,13 +655,8 @@
       "after": "The next pnpm install downloads packages again."
     },
     {
-      "id": "gradle",
-      "name": "Gradle caches",
-      "level": "review",
-      "age": "0",
-      "paths": [
-        "%USERPROFILE%\\.gradle\\caches"
-      ],
+      "id": "gradle", "name": "Gradle caches", "level": "review", "comesBack": true, "age": "0",
+      "paths": ["%USERPROFILE%\\.gradle\\caches"],
       "note": "Android/Java build downloads",
       "short": "Next build is slow and needs internet",
       "plain": "Downloads for Android and Java projects.",
@@ -679,7 +686,7 @@
     {
       "id": "nuget",
       "name": "NuGet packages",
-      "level": "review",
+      "level": "review", "comesBack": true,
       "age": "0",
       "paths": [
         "%USERPROFILE%\\.nuget\\packages"
@@ -696,7 +703,7 @@
     {
       "id": "cargo",
       "name": "Rust (Cargo) downloads",
-      "level": "review",
+      "level": "review", "comesBack": true,
       "age": "0",
       "paths": [
         "%USERPROFILE%\\.cargo\\registry\\cache",
@@ -715,7 +722,7 @@
     {
       "id": "gomod",
       "name": "Go module downloads",
-      "level": "review",
+      "level": "review", "comesBack": true,
       "age": "0",
       "paths": [
         "%USERPROFILE%\\go\\pkg\\mod"
@@ -732,7 +739,7 @@
     {
       "id": "conda",
       "name": "conda package cache",
-      "level": "review",
+      "level": "review", "comesBack": true,
       "age": "0",
       "paths": [
         "%USERPROFILE%\\miniconda3\\pkgs",
@@ -753,7 +760,7 @@
     {
       "id": "engines",
       "name": "Game engine caches (e.g. Unity, Unreal)",
-      "level": "review",
+      "level": "review", "comesBack": true,
       "age": "0",
       "paths": [
         "%LOCALAPPDATA%\\Unity\\cache",
@@ -819,9 +826,9 @@
         "memory"
       ],
       "note": "Your AI agents' history",
-      "short": "Once deleted, you can't reopen them",
+      "short": "They go to the Recycle Bin until you empty it",
       "plain": "Conversations saved by Claude Code and Codex.",
-      "keep": "Check first. Once deleted, they're gone.",
+      "keep": "Check first. They go to the Recycle Bin, so you can still put them back.",
       "what": "AI coding agents such as Claude Code (~/.claude) and Codex (~/.codex) save every conversation, their sub-tasks and big tool outputs as files, plus checkpoints for undo. Long runs make single files of 1-2 GB.",
       "deletes": "Conversation and checkpoint files not changed within the age you set. Agents' memory folders (such as Claude's memory) are always skipped.",
       "safe": "Only for conversations you'll never reopen. Recent ones are protected by the age rule.",
@@ -839,13 +846,25 @@
         "%LOCALAPPDATA%\\Packages\\Claude_*\\LocalCache\\Roaming\\Claude\\scratch-workspaces\\*\\*"
       ],
       "note": "Files from folder-less agent sessions",
-      "short": "Once deleted, they're gone. May hold real work",
+      "short": "May hold real work. Goes to the Recycle Bin",
       "plain": "Files from Claude chats that weren't tied to a folder.",
-      "keep": "Check first. Some may be your work, and it won't come back.",
+      "keep": "Check first. Some may be your work. It goes to the Recycle Bin, so you can still put it back.",
       "what": "When an AI agent session starts without a chosen folder (for example a Claude 'No folder' session), the app makes a private folder for it. Anything the agent built there lives only there.",
       "deletes": "Whole session folders where nothing has changed within the age you set.",
       "safe": "CAREFUL: these can hold real work. Open the folders below and check first, or keep the ones you want.",
-      "after": "That session's files are gone for good. Move anything you want into a real folder first."
+      "after": "They go to the Recycle Bin, so you can put them back until you empty it. Move anything you want into a real folder first."
+    },
+    {
+      "id": "aitemp", "name": "AI tools' working files (Temp)", "level": "caution", "age": "14d", "kind": "subfolders",
+      "paths": ["%TEMP%\\claude\\*", "%TEMP%\\codex*", "%TEMP%\\gemini*", "%TEMP%\\cursor*", "%TEMP%\\antigravity*", "%TEMP%\\windsurf*", "%TEMP%\\copilot*", "%TEMP%\\opencode*", "%TEMP%\\openclaw*", "%TEMP%\\aider*", "%TEMP%\\goose*", "%TEMP%\\kiro*", "%TEMP%\\cline*", "%TEMP%\\roo-*", "%TEMP%\\kilo*", "%TEMP%\\qwen*", "%TEMP%\\amp-*", "%TEMP%\\trae*", "%TEMP%\\muse-*", "%TEMP%\\manus*", "%TEMP%\\devin*", "%TEMP%\\grok*", "%TEMP%\\droid-*", "%TEMP%\\factory-*", "%TEMP%\\junie*", "%TEMP%\\warp-*", "%TEMP%\\zed-*", "%TEMP%\\playwright-mcp*"],
+      "note": "Scratch folders from AI chats",
+      "short": "May hold real work",
+      "plain": "Scripts, pictures and drafts AI tools made in your Temp folder while working.",
+      "keep": "Check first. Some may be your work. It goes to the Recycle Bin, so you can still put it back.",
+      "what": "AI agents such as Claude Code or Codex work in your Temp folder. Most of it is scratch, but a script or picture you never saved elsewhere may live only there.",
+      "deletes": "Whole chat folders where nothing has changed within the age you set.",
+      "safe": "CAREFUL: these can hold real work. Open the folders below and check first, or keep the ones you want.",
+      "after": "They go to the Recycle Bin, so you can put them back until you empty it."
     },
     {
       "id": "downloads",

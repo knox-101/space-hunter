@@ -128,11 +128,17 @@ impl Tally {
 }
 
 pub fn whole(c: &Cat) -> bool { c.checked || c.admin }
+// goes only if you tick it: in an unticked item, or your own file in a ticked one
+pub fn by_hand(c: &Cat, e: &Entry) -> bool { !whole(c) || !c.admin && c.stays(&e.path, e.dir) }
+// it stays with a ticked item: it could be yours, or it lies loose where only whole folders go
+fn mine(c: &Cat, e: &Entry) -> bool {
+    c.stays(&e.path, e.dir) || whole(c) && c.kind == Kind::Subfolders && !e.dir && c.roots.iter().any(|r| e.path.parent() == Some(r.as_path()))
+}
 
 // What the age choice does to a row: 2 it goes, 1 some of it goes (newer files stay), 0 it stays.
 // tops: the newest date in each folder right under the item's own (a whole subfolder goes only when nothing in it is newer).
 pub fn age_of(c: &Cat, e: &Entry, tops: &HashMap<PathBuf, SystemTime>) -> u8 {
-    if whole(c) && !e.dir && c.stays(&e.path) { return 0; }
+    if whole(c) && mine(c, e) { return 0; }
     let cut = match cutoff(c) { Some(t) => t, None => return 2 };
     if c.kind == Kind::Subfolders {
         for r in &c.roots {
@@ -153,7 +159,7 @@ pub fn age_of(c: &Cat, e: &Entry, tops: &HashMap<PathBuf, SystemTime>) -> u8 {
 // 0 old enough, 1 newer or partly newer, 3 your own documents, 2 kept by you
 pub fn group_of(c: &Cat, e: &Entry, skip: &[String], tops: &HashMap<PathBuf, SystemTime>) -> u8 {
     if custom::is_skipped(&e.path, skip) { return 2; }
-    if !e.dir && c.stays(&e.path) { return 3; }
+    if mine(c, e) { return 3; }
     let a = age_of(c, e, tops);
     if a == 0 || a == 1 && !whole(c) { 1 } else { 0 }
 }
@@ -162,8 +168,8 @@ pub fn heading(c: &Cat, group: u8) -> String {
     let age = engine::fmt_age(c.age_minutes);
     match (group, whole(c)) {
         (2, _) => "Kept by you, never cleaned".into(),
-        (3, true) => "Look like your own files, so these stay".into(),
-        (3, false) => "Look like your own files. Check first".into(),
+        (3, true) => String::from(if c.own_files_stay || !c.keep_inside.is_empty() { "May be yours: these stay unless you tick them" } else { "May be yours, so these stay" }),
+        (3, false) => "May be yours. Check first".into(),
         (1, true) => format!("Newer than {}, so these stay", age),
         (1, false) => format!("New, or has files newer than {}. Check first", age),
         _ => if cutoff(c).is_some() { format!("Older than {}, biggest first", age) } else { "Biggest first".into() },
@@ -175,21 +181,21 @@ pub fn heading(c: &Cat, group: u8) -> String {
 fn around(c: &Cat, p: &Path) -> bool { c.picks.iter().any(|q| q != p && p.starts_with(q)) }   // a folder around it is picked
 fn exactly(skip: &[String], p: &Path) -> bool { skip.iter().any(|k| Path::new(k) == p) }
 
-pub fn is_on(c: &Cat, p: &Path, skip: &[String]) -> bool {
-    !custom::is_skipped(p, skip) && (whole(c) || c.picks.contains(p) || around(c, p))
+pub fn is_on(c: &Cat, e: &Entry, skip: &[String]) -> bool {
+    let p = e.path.as_path();
+    !custom::is_skipped(p, skip) && (!by_hand(c, e) || c.picks.contains(p) || around(c, p) && c.may_pick(p))
 }
 
 // only part of this folder: some ticked in it, or some kept in a ticked one
 pub fn partly(c: &Cat, e: &Entry, skip: &[String]) -> bool {
     if !e.dir { return false; }
-    if is_on(c, &e.path, skip) { skip.iter().any(|k| Path::new(k) != e.path && Path::new(k).starts_with(&e.path)) }
-    else { !whole(c) && c.picks.iter().any(|q| *q != e.path && q.starts_with(&e.path)) }
+    if is_on(c, e, skip) { skip.iter().any(|k| Path::new(k) != e.path && Path::new(k).starts_with(&e.path)) }
+    else { by_hand(c, e) && c.picks.iter().any(|q| *q != e.path && q.starts_with(&e.path)) }
 }
 
 // Its folder is ticked and this one shouldn't go: the folder's tick becomes ticks on everything else listed in it. Files
 // that turn up in there later are not ticked. None: it can't be done (nothing around it is picked, or too much to list).
 fn without(c: &Cat, p: &Path, kids: &Kids) -> Option<HashSet<PathBuf>> {
-    if whole(c) { return None; }
     let mut picks = c.picks.clone();
     let (mut at, mut n) = (p.to_path_buf(), 0);
     loop {
@@ -205,9 +211,9 @@ fn without(c: &Cat, p: &Path, kids: &Kids) -> Option<HashSet<PathBuf>> {
 
 pub fn locked(c: &Cat, e: &Entry, skip: &[String], kids: &Kids, tops: &HashMap<PathBuf, SystemTime>) -> bool {
     if c.admin { return true; }
-    if exactly(skip, &e.path) { return !whole(c) && around(c, &e.path) && without(c, &e.path, kids).is_none(); }
+    if exactly(skip, &e.path) { return by_hand(c, e) && around(c, &e.path) && without(c, &e.path, kids).is_none(); }
     if custom::is_skipped(&e.path, skip) { return true; }   // the folder around it decides
-    if whole(c) { return age_of(c, e, tops) == 0; }         // so does the age
+    if !by_hand(c, e) { return age_of(c, e, tops) == 0; }         // so does the age
     around(c, &e.path) && without(c, &e.path, kids).is_none()
 }
 
@@ -221,11 +227,11 @@ pub fn click(c: &mut Cat, e: &Entry, kids: &Kids, tops: &HashMap<PathBuf, System
     let p = &e.path;
     let name = p.to_string_lossy().to_string();
     if exactly(&skip, p) {   // you kept it: this only stops keeping it, and never picks it in the same go
-        if !whole(c) && around(c, p) { match without(c, p, kids) { Some(x) => c.picks = x, None => return Did::Nothing } }
+        if by_hand(c, e) && around(c, p) { match without(c, p, kids) { Some(x) => c.picks = x, None => return Did::Nothing } }
         custom::set_skipped(&name, false);
         return Did::Kept;
     }
-    if whole(c) { custom::set_skipped(&name, true); return Did::Kept; }   // unticked in a ticked item: always keep it
+    if !by_hand(c, e) { custom::set_skipped(&name, true); return Did::Kept; }   // unticked in a ticked item: always keep it
     if around(c, p) { match without(c, p, kids) { Some(x) => c.picks = x, None => return Did::Nothing } }
     else if !c.picks.remove(p) {
         c.picks.retain(|q| !q.starts_with(p));   // now covered by the folder
@@ -249,10 +255,11 @@ pub fn face(c: &Cat, e: &Entry, group: u8, nested: bool, skip: &[String], tops: 
     let kept = custom::is_skipped(&e.path, skip);
     let aged = age_of(c, e, tops);
     let is_whole = whole(c);
-    let too_new = is_whole && !kept && aged == 0;
+    let yours = is_whole && by_hand(c, e);   // your own, in a ticked item
+    let too_new = is_whole && !yours && !kept && aged == 0;
     let newer = !is_whole && !kept && aged == 0;
     let age = engine::fmt_age(c.age_minutes);
-    let some = e.dir && cutoff(c).is_some() && c.kind == Kind::Contents && e.old > 0 && e.size.map(|s| e.old < s).unwrap_or(false) && !kept;   // part of it is new
+    let some = e.dir && !yours && cutoff(c).is_some() && c.kind == Kind::Contents && e.old > 0 && e.size.map(|s| e.old < s).unwrap_or(false) && !kept;   // part of it is new
     let size = if e.denied { "unknown".to_string() } else { size_words(if some && is_whole { Some(e.old) } else { e.size }) };
     let mut title = e.title.clone();
     let mut about = if e.dir { e.holds.clone() } else { None };
@@ -271,7 +278,8 @@ pub fn face(c: &Cat, e: &Entry, group: u8, nested: bool, skip: &[String], tops: 
     }
     let flag = if kept { if group != 2 { Some("Kept by you".to_string()) } else { None } }
         else if newer && (group == 0 || nested) { Some(format!("Newer than {}", age)) }
-        else if too_new && (group == 0 || nested) { Some("too new, stays".to_string()) } else { None };
+        else if too_new && (group == 0 || nested) { Some(if mine(c, e) { "may be yours, stays" } else { "too new, stays" }.to_string()) }
+        else if yours && group == 0 && !is_on(c, e, skip) { Some("may be yours, stays".to_string()) } else { None };
     let part = if !some { None } else if is_whole { Some(format!("of {}, newer files stay", size_words(e.size))) } else { Some("includes newer files".to_string()) };
     let when = e.newest.map(|t| format!("changed {}", engine::ago(t)));
     let mut sub = [flag, about, part, when].into_iter().flatten().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(DOT);

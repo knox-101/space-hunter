@@ -380,7 +380,8 @@ fn main() -> glib::ExitCode {
         let dir = std::path::PathBuf::from(args.get(i + 1).cloned().unwrap_or_default());
         let sub = args.iter().any(|a| a == "--subfolders");
         if args.iter().any(|a| a == "--by-changed") { engine::BY_CHANGED_ONLY.store(true, std::sync::atomic::Ordering::Relaxed); }
-        if !engine::is_safe_root(&dir, false, false) { println!("REFUSED {}", dir.display()); return glib::ExitCode::from(3i32); }
+        let away = std::env::var_os("CI").is_none() && !dir.starts_with(std::env::temp_dir());   // it deletes without asking: only throwaway folders
+        if away || !engine::is_safe_root(&dir, false, false) { println!("REFUSED {}", dir.display()); return glib::ExitCode::from(3i32); }
         // --pick <path> (repeatable, or several joined with '|'): the item is unticked and only these are cleaned
         let picks: Vec<PathBuf> = args.iter().enumerate().filter(|(_, a)| a.as_str() == "--pick")
             .filter_map(|(j, _)| args.get(j + 1))

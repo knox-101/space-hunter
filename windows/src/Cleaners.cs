@@ -45,15 +45,19 @@ namespace SpaceHunter
                         if (!c.Roots.Contains(e, StringComparer.OrdinalIgnoreCase)) c.Roots.Add(e);
                 c.Note = Str(d, "note") ?? ""; c.Short = Str(d, "short") ?? "";
                 c.What = Str(d, "what") ?? ""; c.Deletes = Str(d, "deletes") ?? "";
-                c.KeepIf = Str(d, "keep"); c.Plain = Str(d, "plain"); c.ByChat = Str(d, "view") == "chats"; c.Used = Str(d, "used"); c.OwnFilesStay = Bool(d, "ownFilesStay");
+                c.KeepIf = Str(d, "keep"); c.Plain = Str(d, "plain"); c.ByChat = Str(d, "view") == "chats"; c.Used = Str(d, "used"); c.ComesBack = Bool(d, "comesBack"); c.KeepInside = Strs(d, "keepInside").ToArray();
+                foreach (var t in Strs(d, "leftovers")) c.Leftovers.Add(new KeyValuePair<bool, System.Text.RegularExpressions.Regex>(t.EndsWith("/"), Like(t.TrimEnd('/'))));   // "*.tmp" a loose file, "npm-#-*/" a folder
                 foreach (var t in Strs(d, "titles"))   // plain names for files whose own names say nothing: "pattern|title", first match wins; # is a number, ? one letter or digit
-                { var k = Environment.ExpandEnvironmentVariables(t).Split('|'); c.Titles.Add(new KeyValuePair<System.Text.RegularExpressions.Regex, string>(new System.Text.RegularExpressions.Regex("^" + System.Text.RegularExpressions.Regex.Escape(k[0]).Replace("\\*", ".*").Replace("\\#", "[0-9]+").Replace("\\?", "[A-Za-z0-9_]") + "$", System.Text.RegularExpressions.RegexOptions.IgnoreCase), k[1])); }
+                { var k = Environment.ExpandEnvironmentVariables(t).Split('|'); c.Titles.Add(new KeyValuePair<System.Text.RegularExpressions.Regex, string>(Like(k[0]), k[1])); }
                 object names; if (d.TryGetValue("names", out names)) foreach (var n in (Dictionary<string, object>)names) c.Names[n.Key] = (string)n.Value;
                 c.SafeText = Str(d, "safe") ?? ""; c.After = Str(d, "after") ?? "";
                 list.Add(c);
             }
             return list;
         }
+
+        // * is anything, # a number, ? one letter or digit; capitals don't matter
+        static System.Text.RegularExpressions.Regex Like(string t) { return new System.Text.RegularExpressions.Regex("^" + System.Text.RegularExpressions.Regex.Escape(t).Replace("\\*", ".*").Replace("\\#", "[0-9]+").Replace("\\?", "[A-Za-z0-9_]") + "$", System.Text.RegularExpressions.RegexOptions.IgnoreCase); }
 
         // Only items for apps that are on this PC: a folder item with none of its folders is left out.
         public static bool Installed(Category c)

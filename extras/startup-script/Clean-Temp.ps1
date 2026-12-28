@@ -3,13 +3,15 @@
   and clears the Win+R (Run dialog) history.
 
   Files that are in use are skipped silently (no dialog ever appears).
+  Only known leftovers go (temporary files, logs, setup files and what installers unpacked). Anything else in Temp may
+  be your work, so it stays.
   Files changed in the last -MinAgeMinutes are left alone, so tools that are
   running right now (Claude Code, other agents, installers) don't lose work files.
 
   Usage:
     .\Clean-Temp.ps1                    # normal run
     .\Clean-Temp.ps1 -DryRun            # only report what would be deleted
-    .\Clean-Temp.ps1 -MinAgeMinutes 0   # delete everything that isn't locked
+    .\Clean-Temp.ps1 -MinAgeMinutes 0   # whatever its age, unless it's locked
 #>
 param(
     [switch]$DryRun,
@@ -31,17 +33,23 @@ $targets = @(
     (Join-Path $env:SystemRoot 'Prefetch')
 ) | Where-Object { $_ } | Select-Object -Unique
 
-function Clear-Folder([string]$dir, [bool]$isRoot) {
+# Known leftovers, the same list as the app ("leftovers" in windows/cleaners.json). Anything else in Temp may be yours: it stays.
+$files = '^(?!~WR)(.*\.tmp|.*\.temp|.*\.log|.*\.etl|.*\.dmp|.*\.mdmp|.*\.hdmp|.*\.wer|.*\.cvr|.*\.ses|.*\.pma|.*\.crdownload|.*\.partial|.*\.cab|.*\.msi|.*\.msp|.*\.msu|.*\.exe|.*\.dll|claude-.*-cwd|__PSScriptPolicyTest_.*)$'
+$dirs  = '^(playwright-artifacts-.*|playwright_.*dev_profile-.*|puppeteer_dev_.*|scoped_dir[0-9]+_[0-9]+|chrome_BITS_.*|chrome_url_fetcher_.*|chrome_Unpacker_.*|msedge_BITS_.*|msedge_url_fetcher_.*|edge_BITS_.*|node-compile-cache|npm-[0-9]+-.*|yarn--[0-9]+-.*|go-build[0-9]+|hsperfdata_.*|pip-install-.*|pip-unpack-.*|pip-build-.*|pip-req-.*|pip-ephem-.*|pip-wheel-.*|pip-modern-metadata-.*|pip-uninstall-.*|_MEI[0-9]+|is-[A-Za-z0-9_][A-Za-z0-9_][A-Za-z0-9_][A-Za-z0-9_][A-Za-z0-9_]\.tmp|ns[A-Za-z0-9_][A-Za-z0-9_].*\.tmp|winget|acrord32_.*|acrobat_sbx.*|vscode-update-.*|vscode-stable-.*|NuGetScratch.*|VSTelem.*|DiagOutputDir)$'
+
+function Clear-Folder([string]$dir, [bool]$isRoot, [bool]$all = $false) {
     $entries = Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue
     foreach ($e in $entries) {
         # Never follow junctions/symlinks out of the temp folder
         if ($e.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            if ($isRoot -and -not $all) { continue }   # a link lying loose in Temp may be yours
             if (-not $DryRun) { try { $e.Delete(); $script:stats.DirsRemoved++ } catch { $script:stats.Skipped++ } }
             continue
         }
         if ($e.PSIsContainer) {
-            Clear-Folder $e.FullName $false
+            if ($all -or -not $isRoot -or $e.Name -match $dirs) { Clear-Folder $e.FullName $false $all }
         }
+        elseif ($isRoot -and -not $all -and $e.Name -notmatch $files) { continue }
         elseif ($e.LastWriteTime -gt $cutoff) {
             $script:stats.Skipped++
         }
@@ -72,7 +80,7 @@ foreach ($t in $targets) {
     if (-not (Get-ChildItem -LiteralPath $full -Force -ErrorAction SilentlyContinue | Select-Object -First 1) -and $full -match 'Prefetch$') {
         $notes += "Prefetch not readable (needs admin) - skipped"
     }
-    Clear-Folder $full $true
+    Clear-Folder $full $true ($full -match 'Prefetch$')
 }
 
 # Win+R Run history

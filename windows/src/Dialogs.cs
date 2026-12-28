@@ -23,7 +23,9 @@ namespace SpaceHunter
         const int RowH = 32, HeadH = 26, MaxPerGroup = 4;
 
         // One line of the list: a section heading, or an item (or a "+ N more" line) with its size.
-        class Line { public string Text, Size; public Level Level; public bool Head; }
+        class Line { public string Text, Size; public Level Level; public bool Head; public int Part; }
+        CanvasPanel lst; bool work;   // something in it doesn't come back
+        string Heading(int part) { return part == 0 ? "Comes back \u00B7 deleted" : part == 1 ? "Won't come back \u00B7 " + (Recycle ? "to the Recycle Bin" : "deleted for good") : "Can't be undone \u00B7 deleted for good"; }
 
         public ConfirmForm(List<Category> sel)
         {
@@ -31,31 +33,32 @@ namespace SpaceHunter
             safeBytes = sel.Where(c => c.Safe).Sum(c => c.Bytes); otherBytes = total - safeBytes;
             onlySafe = sel.All(c => c.Safe);
             var lines = new List<Line>();
-            // grouped by risk, so it's plain which ticked items need care
-            foreach (var lvl in new[] { Level.Safe, Level.Review, Level.Caution })
+            // what comes back, what doesn't, and what can't be undone: the same split as in the side panel
+            work = sel.Any(c => c.Work && !c.CantBin); onlySafe = sel.All(c => !c.Work);
+            for (int part = 0; part < 3; part++)
             {
-                var items = sel.Where(c => c.Level == lvl).OrderByDescending(c => c.Bytes).ToList();
+                var items = sel.Where(c => (c.Work ? c.CantBin ? 2 : 1 : 0) == part).OrderByDescending(c => c.Bytes).ToList();
                 if (items.Count == 0) continue;
-                lines.Add(new Line { Head = true, Level = lvl, Text = Theme.TierName(lvl) });
+                lines.Add(new Line { Head = true, Part = part });
                 // every section names its items, so you see the real list before anything goes
                 var shown = items.Where(c => !c.Blocked).Take(MaxPerGroup).ToList();
-                foreach (var c in shown) lines.Add(new Line { Level = lvl, Text = c.Name, Size = Engine.Fmt(c.Bytes) });
+                foreach (var c in shown) lines.Add(new Line { Level = c.Level, Text = c.Name, Size = Engine.Fmt(c.Bytes) });
                 var rest = items.Where(c => !c.Blocked && !shown.Contains(c)).ToList();
-                if (rest.Count > 0) lines.Add(new Line { Level = lvl, Text = "+ " + rest.Count + " more", Size = Engine.Fmt(rest.Sum(c => c.Bytes)) });
+                if (rest.Count > 0) lines.Add(new Line { Level = rest[0].Level, Text = "+ " + rest.Count + " more", Size = Engine.Fmt(rest.Sum(c => c.Bytes)) });
                 var blocked = items.Where(c => c.Blocked).ToList();   // only when the app runs without admin rights
-                if (blocked.Count > 0) lines.Add(new Line { Level = lvl, Text = "+ " + blocked.Count + " Windows folder" + (blocked.Count == 1 ? "" : "s") + " (" + string.Join(", ", blocked.Select(c => c.Name)) + ")", Size = "size after cleaning" });
+                if (blocked.Count > 0) lines.Add(new Line { Level = blocked[0].Level, Text = "+ " + blocked.Count + " Windows folder" + (blocked.Count == 1 ? "" : "s") + " (" + string.Join(", ", blocked.Select(c => c.Name)) + ")", Size = "size after cleaning" });
             }
             int listH = lines.Sum(l => l.Head ? HeadH : RowH);
             Theme.Window(this, "Space Hunter", 560, 282 + listH);
             FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false; ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent;
-            // permanently delete is chosen to start with; the Recycle Bin is one click away, for any clean
-            Recycle = false;
+            // tools' files come back, so they're deleted; anything that could be work starts on the Recycle Bin
+            Recycle = work;
 
             // one left line: the title, "How to clean" and the hint start their letters on the keys' and risk marks' edge
             // (each x takes off the label's own space before its first letter, measured at this font size)
             var h = new Label { Text = "Clean " + Engine.Fmt(total) + "?", Font = Theme.Bold(17f), ForeColor = Theme.Ink, AutoSize = true, Location = new Point(Theme.D(26 - 6.8f), Theme.D(22)), UseMnemonic = false };
-            var lst = new CanvasPanel { Location = Theme.P(26, 70), Size = Theme.D(508, listH) };
+            lst = new CanvasPanel { Location = Theme.P(26, 70), Size = Theme.D(508, listH) };
             Font fn = Theme.CSemi(10.5f), fh = Theme.CBold(9.5f);
             lst.Draw += (s, e) =>
             {
@@ -65,14 +68,14 @@ namespace SpaceHunter
                 {
                     if (l.Head)   // typographic: the letters start on the risk marks' edge
                     {
-                        using (var br = new SolidBrush(Theme.Muted)) g.DrawString(l.Text.ToUpperInvariant(), fh, br, 0, y + 7, StringFormat.GenericTypographic);
+                        using (var br = new SolidBrush(Theme.Muted)) g.DrawString((work || l.Part != 0 ? Heading(l.Part) : "Comes back").ToUpperInvariant(), fh, br, 0, y + 7, StringFormat.GenericTypographic);
                         y += HeadH; continue;
                     }
                     Row(g, W, y, l.Text, l.Size, l.Level, fn);
                     y += RowH;
                 }
             };
-            how = new Label { Text = "How to clean", Font = Theme.Semi(10f), ForeColor = Theme.Muted, AutoSize = true, Location = new Point(Theme.D(28 - 6.8f), Theme.D(82 + listH)), UseMnemonic = false };
+            how = new Label { Text = work ? "What won't come back" : "How to clean", Font = Theme.Semi(10f), ForeColor = Theme.Muted, AutoSize = true, Location = new Point(Theme.D(28 - 6.8f), Theme.D(82 + listH)), UseMnemonic = false };
             delKey.Location = Theme.P(26, 106 + listH); binKey.Location = new Point(delKey.Right + Theme.D(4), delKey.Top);
             hint = new Label { Font = Theme.Sans(9.5f), ForeColor = Theme.Muted, Location = new Point(Theme.D(28 - 5.2f), Theme.D(150 + listH)), AutoSize = true, MaximumSize = Theme.D(508, 0), UseMnemonic = false };
             delKey.Click += (s, e) => { Recycle = false; ShowHow(); };
@@ -105,13 +108,15 @@ namespace SpaceHunter
             delKey.Toggled = !Recycle; binKey.Toggled = Recycle;
             delKey.Invalidate(); binKey.Invalidate();
             // the key says what will actually happen
-            ok.Text = !Recycle ? "permanently delete " + Engine.Fmt(total) : "move " + Engine.Fmt(total) + " to recycle bin";
+            ok.Text = work && Recycle ? "clean " + Engine.Fmt(total) : !Recycle ? "permanently delete " + Engine.Fmt(total) : "move " + Engine.Fmt(total) + " to recycle bin"; lst.Invalidate();
             ok.FitWidth();
             ok.Location = new Point(ClientSize.Width - ok.Width - Theme.D(26), ClientSize.Height - Theme.D(58));
             cancel.Location = new Point(ok.Left - cancel.Width - Theme.D(8), ok.Top);
             if (!Recycle)
                 hint.Text = (onlySafe ? "These are caches and leftovers that rebuild. " : "") +
                             "Everything is deleted permanently and can't be restored. The space comes back straight away.";
+            else if (work)
+                hint.Text = "What won't come back goes to the Recycle Bin, so you can restore it. Its space is freed when you empty the bin.";
             else
                 hint.Text = "Everything goes to the Recycle Bin, so you can restore it. That space comes back only when you empty the bin. A file too big for the bin is kept, not deleted.";
         }

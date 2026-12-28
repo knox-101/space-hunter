@@ -300,8 +300,8 @@ pub fn files(u: &Rc<Ui>, c: &Cat) {
     let mut rows: Vec<&Entry> = l.rows.iter().filter(|e| !inside::is_empty(e)).collect();
     if l.loaded { rows.sort_by(|a, b| (group(a) == 2, group(a) == 3, group(a)).cmp(&(group(b) == 2, group(b) == 3, group(b))).then(b.size.cmp(&a.size))); }
     let heads = l.loaded && rows.iter().any(|e| group(e) != group(rows[0]));
-    let state = if c.admin { "A system folder, cleaned as a whole".to_string() } else if c.checked { "Untick what should always stay".to_string() }
-        else if c.partial() { format!("{} ticked{}", c.picks.len(), c.pick_bytes.map(|b| format!("  \u{00B7}  {}", fmt(b))).unwrap_or_default()) }
+    let state = if c.admin { "A system folder, cleaned as a whole".to_string() } else if c.checked && !c.plus() && !(c.yours > 0 && c.bytes == 0 && c.files == 0) { "Untick what should always stay".to_string() }
+        else if !c.picks.is_empty() { format!("{}{} ticked{}", c.picks.len(), if c.plus() { " of yours" } else { "" }, c.pick_bytes.map(|b| format!("  \u{00B7}  {}", fmt(b))).unwrap_or_default()) }
         else { "Tick what to delete".to_string() };
     let hint = if c.partial() && inside::cutoff(c).is_some() { "whatever their age" } else if !whole && !c.partial() && l.loaded && rows.len() > 1 && !heads { "biggest first" } else { "" };
     bar(u, c, &state, hint);
@@ -343,8 +343,8 @@ pub fn files(u: &Rc<Ui>, c: &Cat) {
 }
 
 fn file_row(u: &Rc<Ui>, c: &Cat, e: &Entry, group: u8, depth: i32, l: &Look, skip: &[String]) {
-    let on = inside::is_on(c, &e.path, skip);
-    let aged = if inside::whole(c) { inside::age_of(c, e, &l.tops) } else { 2 };   // picked by hand, it goes whatever its age
+    let on = inside::is_on(c, e, skip);
+    let aged = if inside::by_hand(c, e) { 2 } else { inside::age_of(c, e, &l.tops) };   // picked by hand, it goes whatever its age
     let locked = inside::locked(c, e, skip, &l.kids, &l.tops);
     let part = inside::partly(c, e, skip);
     let state = if on && aged == 0 { 0 } else if on && (aged == 1 || part) { 1 } else if on { 2 } else if part { 1 } else { 0 };
@@ -451,7 +451,7 @@ pub fn piles(u: &Rc<Ui>, c: &Cat) {
         let (name, sub, class) = match p {
             Pile::Helpers => ("Logs AI helpers made while working".to_string(), "Your chats stay. You'll hardly ever need these.", "row-sub"),
             Pile::Extras => ("Undo history and saved results".to_string(), "Your chats stay. You lose undo for old AI edits.", "row-sub"),
-            Pile::Chats => (format!("{} old chat{}", engine::thousands(n as u64), if n == 1 { "" } else { "s" }), "Once deleted, you can't reopen these.", "row-warn"),
+            Pile::Chats => (format!("{} old chat{}", engine::thousands(n as u64), if n == 1 { "" } else { "s" }), "They go to the Trash until you empty it.", "row-warn"),
         };
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         row.add_css_class("rowline");

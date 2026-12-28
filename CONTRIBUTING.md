@@ -32,14 +32,16 @@ adding items for niche apps never clutters the list for anyone else.
 | `id` | yes | Short, unique and lowercase. Saved settings are keyed by it, so never rename one. |
 | `name` | yes | The row title. Name the kind of thing, and give products as examples: "IDE caches & logs (e.g. JetBrains)". |
 | `level` | yes | `safe`: rebuilds itself, nothing personal (ticked at start). `review`: comes back only by re-downloading, or is history. `caution`: can hold the user's own work or history. |
+| `comesBack` | no | `true` only when everything in the item comes back by itself (caches, downloads, rebuilt files). Without it the item counts as someone's work: never ticked at start or remembered, and it goes to the Recycle Bin or Trash. Every `safe` item needs it. |
 | `kind` | no | `contents` (default): files inside the folders. `subfolders`: whole sub-folders, each judged by its newest file. Special kinds: `run-history`, `recycle-bin`, `windows-old` (Windows), `trash` (Mac). |
 | `age` | yes | Only files untouched this long are cleaned: `"0"` (everything), `"30m"`, `"1h"`, `"14d"`. Use an hour or more for folders apps write to while running. |
 | `admin` | no | Windows only: `true` for folders inside Windows or ProgramData that need administrator rights. |
 | `paths` | yes* | The folders. Windows: `%LOCALAPPDATA%`, `%APPDATA%`, `%USERPROFILE%`, `%PROGRAMDATA%`, `%WINDIR%`, `%SYSTEMDRIVE%`, `%PROGRAMFILES%`, `%PROGRAMFILES(X86)%`, `%TEMP%`. Mac: `~/...` and `$TMPDIR`. A `*` matches one folder level, e.g. `...\User Data\*\Cache`. |
 | `exclude` | no | Folder names that are never entered (an AI agent's `memory`). |
+| `keepInside` | no | Names inside the folder that hold work and always stay (`LocalHistory`, `mcp-*`). |
 | `extensions` | no | Only files with these extensions (Windows `".zip"`, Mac `"zip"`). |
 | `topLevelOnly` | no | Only files directly in the folder; sub-folders are never touched. |
-| `ownFilesStay` | no | Documents, photos and videos lying directly in the folder are never cleaned. |
+| `leftovers` | no | For temporary folders: the only things cleaned there (`*.tmp` a loose file, `npm-#-*/` a folder; `#` is a number, `?` one letter or digit). Anything else stays. |
 | `short` | yes | One line under the row: what happens if it's cleared. |
 | `note` | no | Windows only: a two-to-four-word label. |
 | `what`, `deletes`, `safe`, `after` | yes | The item's panel. Answer: what is it? What exactly gets deleted? Is it safe? What happens afterwards? Plain words, no fear language. |
@@ -50,7 +52,7 @@ adding items for niche apps never clutters the list for anyone else.
    stores, browser history or cookies. Space Hunter frees space; it is not a privacy wiper.
 2. **Point at the narrowest folder.** Use `...\Code\Cache`, not `...\Code`.
 3. **Pick the honest level.** If clearing it costs a re-download of more than a few hundred MB, it's `review`. If it
-   could lose someone's work, it's `caution`.
+   could lose someone's work, it's `caution`, without `comesBack`.
 4. **Say how you know.** In the pull request, link the app's documentation or explain how you checked that the
    folder rebuilds itself.
 

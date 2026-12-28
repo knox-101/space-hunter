@@ -67,7 +67,9 @@ namespace SpaceHunter
             pathBar.AddHere += (s, e) =>
             {
                 if (cur == null) return;
+                string why;
                 if (pathBar.IsAdded) { Custom.Remove(cur.Path); hint.Text = "Taken off the cleanup list: " + Theme.MidPath(cur.Path, 70) + "."; }
+                else if (!Engine.CanAdd(cur.Path, out why)) { hint.Text = "Not added: " + why + "."; return; }
                 else { Custom.Add(cur.Path); hint.Text = "Added: " + Theme.MidPath(cur.Path, 70) + ". It's on the cleanup list, in Deep clean, unticked."; }
                 Added = true; pathBar.SetNode(cur);
             };
@@ -275,7 +277,7 @@ namespace SpaceHunter
                     if (mine.Contains(r.Path.TrimEnd(Path.DirectorySeparatorChar))) { added.Add(r); continue; }
                     bool ins; var c = Engine.Coverage(r.Path, cats, out ins);
                     if (c != null) { cover[r] = c; inside[r] = ins; }
-                    string why; if (!Engine.CanAdd(r.Path, out why)) refusal[r] = why;
+                    string why; if (!Engine.CanAdd(r.Path, out why, false, false)) refusal[r] = why;
                 }
             }
             Invalidate();
@@ -325,6 +327,7 @@ namespace SpaceHunter
             }
             if (CanAddRow(r) && Chip(i).Contains(x, y))
             {
+                string why; if (!Engine.CanAdd(r.Path, out why)) { refusal[r] = why; Invalidate(); return; }   // the row now says why not
                 Custom.Add(r.Path); added.Add(r); Invalidate();
                 if (AddedFolder != null) AddedFolder(r, EventArgs.Empty);
                 return;
@@ -554,7 +557,7 @@ namespace SpaceHunter
         public void SetNode(FolderNode n)
         {
             node = n; hover = -1;
-            string why; canAdd = n != null && Engine.CanAdd(n.Path, out why);
+            string why; canAdd = n != null && Engine.CanAdd(n.Path, out why, false, false);
             IsAdded = n != null && Custom.All.Any(p => string.Equals(p.TrimEnd('\\'), n.Path.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase));
             Invalidate();
         }
