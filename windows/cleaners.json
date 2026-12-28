@@ -91,6 +91,24 @@
       ]
     },
     {
+      "id": "prefetch",
+      "name": "Prefetch",
+      "level": "safe", "comesBack": true,
+      "age": "0",
+      "admin": true,
+      "paths": [
+        "%WINDIR%\\Prefetch"
+      ],
+      "note": "App-startup notes",
+      "short": "Next boot or two slightly slower",
+      "plain": "Notes Windows makes so apps start faster.",
+      "keep": "Comes back by itself. Clearing it doesn't speed Windows up.",
+      "what": "Small files where Windows notes which parts of each app load at startup, so it can preload them next time.",
+      "deletes": "All files in C:\\Windows\\Prefetch.",
+      "safe": "Yes, nothing breaks. Clearing it does not speed Windows up; that's a myth.",
+      "after": "The first launch of each app, and the next boot or two, can be slightly slower while Windows relearns."
+    },
+    {
       "id": "run",
       "name": "Run box (Win+R) history",
       "level": "safe", "comesBack": true,
@@ -505,24 +523,6 @@
       "deletes": "Windows.old and the leftover upgrade files. Space Hunter asks Windows' own Disk Cleanup to remove them, because Windows protects these folders.",
       "safe": "Yes, once the new version is working well for you. Windows deletes it by itself after about 10 days anyway.",
       "after": "You can no longer go back to the previous version of Windows. A small Disk Cleanup window may show while it works."
-    },
-    {
-      "id": "prefetch",
-      "name": "Prefetch",
-      "level": "review", "comesBack": true,
-      "age": "0",
-      "admin": true,
-      "paths": [
-        "%WINDIR%\\Prefetch"
-      ],
-      "note": "App-startup notes",
-      "short": "Next boot or two slightly slower",
-      "plain": "Notes Windows makes so apps start faster.",
-      "keep": "Comes back by itself. Clearing it doesn't speed Windows up.",
-      "what": "Small files where Windows notes which parts of each app load at startup, so it can preload them next time.",
-      "deletes": "All files in C:\\Windows\\Prefetch.",
-      "safe": "Yes, nothing breaks. Clearing it does not speed Windows up; that's a myth.",
-      "after": "The first launch of each app, and the next boot or two, can be slightly slower while Windows relearns."
     },
     {
       "id": "media",

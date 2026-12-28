@@ -646,7 +646,7 @@ namespace SpaceHunter
                 again.Clear();
             }
         }
-        static void FlushAll(RecycleBatch bin) { if (bin != null) bin.Flush(); if (delNow != null) delNow.Flush(); }
+        static void FlushAll(RecycleBatch bin) { if (bin != null) bin.Finish(); if (delNow != null) delNow.Flush(); }
 
         // To the Recycle Bin: a folder that goes whole is moved as one, which is far quicker than file by file (and can be
         // put back as one). Whole means nothing in it stays: no file that's kept, too new or not part of the item, no link.
@@ -659,7 +659,7 @@ namespace SpaceHunter
             {
                 if (cnt.Cancel) { b.Whole = false; return b; }
                 f.Cut = cutoff;
-                if (wanted(f) && f.Age < cutoff && !Custom.IsSkipped(f.Path, skipNow) && !Keep.IsKept(f.Path) && !ChangedSince(f)) { b.Bytes += f.Length; b.Files++; if (f.Path.Length >= 260) b.Whole = false; }
+                if (wanted(f) && f.Age < cutoff && !Custom.IsSkipped(f.Path, skipNow) && !Keep.IsKept(f.Path) && !ChangedSince(f) && !InUse(f.Path)) { b.Bytes += f.Length; b.Files++; if (f.Path.Length >= 260) b.Whole = false; }
                 else b.Whole = false;
                 b.Loose.Add(f);
             }
@@ -709,6 +709,12 @@ namespace SpaceHunter
         {
             if (f.Cut == DateTime.MaxValue) return false;   // whatever its age
             using (var h = CreateFileW(Long(f.Path), 0x80, 7, IntPtr.Zero, 3, 0x200000, IntPtr.Zero)) return h.IsInvalid || NewerThan(h, f.Cut);
+        }
+        // Would Windows refuse to move or delete it now, because a program has it open? Asked first, since the Recycle Bin
+        // tries for a whole second before it gives up on each such file.
+        public static bool InUse(string path)
+        {
+            using (var h = CreateFileW(Long(path), 0x10000 /* delete */, 7, IntPtr.Zero, 3, 0x200000, IntPtr.Zero)) return h.IsInvalid && Marshal.GetLastWin32Error() == 32;
         }
         static bool NewerThan(Microsoft.Win32.SafeHandles.SafeFileHandle h, DateTime cut)
         {
@@ -1265,6 +1271,7 @@ namespace SpaceHunter
                 if (cnt.OnNote != null) cnt.OnNote("kept, too big for the Recycle Bin (" + Engine.Fmt(size) + "): " + path);
                 return;
             }
+            if (Engine.InUse(path)) { busy.Add(new One { Path = path, Size = size }); return; }
             if (!Fits(path, size))
             {
                 cnt.Skipped++;
@@ -1282,6 +1289,18 @@ namespace SpaceHunter
             pending.Add(new One { Path = path, Size = size, Files = files, Else = instead });
             if (pending.Count >= batch) Flush();
             return true;
+        }
+
+        // in use when its turn came (perhaps only for a moment, a virus scan say): asked once more at the end
+        readonly List<One> busy = new List<One>();
+        public void Finish()
+        {
+            Flush();
+            var again = busy.ToList(); busy.Clear();
+            foreach (var o in again) { if (cnt.Cancel) return; if (Engine.InUse(o.Path)) Done(o, false); else Add(o.Path, o.Size); }
+            Flush();
+            foreach (var o in busy) Done(o, false);
+            busy.Clear();
         }
 
         // the first batch is small, so the count moves at once; each one after is bigger
@@ -1528,14 +1547,14 @@ namespace SpaceHunter
             {
                 if (!File.Exists(FilePath)) return;
                 var lines = File.ReadAllLines(FilePath);
-                if (lines.Length == 0 || lines[0] != "v4") return;   // older settings are ignored (new defaults: only Safe ticked)
+                if (lines.Length == 0 || lines[0] != "v4" && lines[0] != "v5") return;   // older settings are ignored (new defaults: only Safe ticked)
                 foreach (var line in lines.Skip(1))
                 {
                     var p = line.Split('|');
                     if (p.Length < 3) continue;
                     var c = cats.FirstOrDefault(x => x.Id == p[0]);
                     if (c == null) continue;
-                    c.Checked = p[1] == "1" && c.Remembered;   // what could be work is ticked for one clean, never remembered
+                    if (lines[0] != "v4" || c.Id != "prefetch") c.Checked = p[1] == "1" && c.Remembered;   // what could be work is ticked for one clean, never remembered. Prefetch joined Quick clean in v5: an older "off" was only its old default
                     int m; if (int.TryParse(p[2], out m) && m >= 0) c.AgeMinutes = c.AgeChoice ? m : 0;   // no age on caches
                     // field 4 (an old per-item Recycle Bin choice) is ignored: the confirm window decides now
                     int la; if (p.Length >= 5 && int.TryParse(p[4], out la) && la > 0) c.LastAge = la;
@@ -1549,7 +1568,7 @@ namespace SpaceHunter
             try
             {
                 Directory.CreateDirectory(Engine.AppDir);
-                File.WriteAllLines(FilePath, new[] { "v4" }.Concat(cats.Select(c => c.Id + "|" + (c.Checked && c.Remembered ? "1" : "0") + "|" + c.AgeMinutes + "|" + (c.Recycle ? "1" : "0") + "|" + c.LastAge)));
+                File.WriteAllLines(FilePath, new[] { "v5" }.Concat(cats.Select(c => c.Id + "|" + (c.Checked && c.Remembered ? "1" : "0") + "|" + c.AgeMinutes + "|" + (c.Recycle ? "1" : "0") + "|" + c.LastAge)));
             }
             catch { }
         }

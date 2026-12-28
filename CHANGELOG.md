@@ -3,6 +3,13 @@
 All notable changes to Space Hunter. Versions follow [semantic versioning](https://semver.org): the last number is
 for fixes, the middle number is for new features, and the first number is for big changes.
 
+## 1.7.3 (2026-12-28)
+
+- **Windows: cleaning to the Recycle Bin no longer stalls on files in use.** Windows spends about a second on each one;
+  they are now spotted first and skipped at once.
+- **Windows: Prefetch is part of Quick clean**, ticked from the start.
+- Mac and Linux: no changes.
+
 ## 1.7.2 (2026-12-28)
 
 Your work never goes for good by accident.
