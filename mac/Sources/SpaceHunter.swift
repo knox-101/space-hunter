@@ -112,7 +112,8 @@ struct Cat: Identifiable {
     func within() -> [String] {
         if !isCustom { return [] }
         let mine: [String] = roots.map { Paths.plain($0.path) + "/" }
-        return Engine.ownRows.filter { (r: String) -> Bool in mine.contains { r.hasPrefix($0) } }
+        let rows: [String] = Engine.ownRows + Frames.dirs   // render leftovers too: each run is listed, or held back, there
+        return rows.filter { (r: String) -> Bool in mine.contains { r.hasPrefix($0) } }
     }
 
     static let ownKinds: Set<String> = Set(("pdf txt doc docx docm xls xlsx xlsm xlsb ppt pptx pptm msg eml odt ods odp rtf csv md html htm epub pages numbers "
@@ -134,6 +135,7 @@ struct Cat: Identifiable {
 
     // Something in this tool's folder that could be work: it is left where it is.
     func stays(_ path: String, dir: Bool = false) -> Bool {
+        if isCustom { return Engine.ownFiles.contains(Paths.plain(path)) }   // a file you added by itself has its own tick
         guard someStay else { return false }
         let p: String = Paths.plain(path)
         if let k = keepLike, k.firstMatch(in: p, options: [], range: NSRange(location: 0, length: (p as NSString).length)) != nil { return true }
@@ -781,7 +783,11 @@ enum Chats {
         var l: [String] = [mainOfWork(f), newestIn(f)].compactMap { $0 }
         if isNumbered(f) { mainsLock.lock(); l += workers[Paths.name(f)] ?? []; mainsLock.unlock() }
         let since: Date = lately()
-        return l.contains { (changed($0) ?? Date.distantPast) > since }
+        return l.contains { (p: String) -> Bool in
+            if let d = changed(p) { return d > since }
+            var st = stat()
+            return !(lstat(p, &st) != 0 && errno == ENOENT)   // can't tell: leave it alone
+        }
     }
     // Is somebody working in this folder? Its chat was used, or a file in it was written, in the last hour. A folder's own
     // date says nothing: deleting one thing inside changes it.
@@ -1420,7 +1426,7 @@ final class Sweep {
         case .tooNew: cnt.skip()
         case .yes:
             if toTrash { done(url, 1, size, Sweep.trash(url, size)) }
-            else if inOrder { done(url, 1, size, Sweep.remove(url, cut)) }
+            else if inOrder { removed(url, size, Sweep.remove(url, cut)) }
             else {
                 next.append(Job(url: url, size: size, cut: cut))
                 if next.count >= 32 { send() }
@@ -1435,7 +1441,7 @@ final class Sweep {
         workers.waitUntilAllOperationsAreFinished()
         let left: [Job] = again
         again = []
-        for j in left { done(j.url, 1, j.size, !cnt.cancel && Sweep.remove(j.url, j.cut)) }
+        for j in left { removed(j.url, j.size, cnt.cancel ? nil : Sweep.remove(j.url, j.cut)) }
     }
 
     private func send() {
@@ -1446,7 +1452,7 @@ final class Sweep {
         workers.addOperation { [self] in
             for j in jobs {
                 if cnt.cancel { return }
-                if Sweep.remove(j.url, j.cut) { done(j.url, 1, j.size, true) }
+                if let only = Sweep.remove(j.url, j.cut) { removed(j.url, j.size, only) }
                 else { cnt.lock.lock(); again.append(j); cnt.lock.unlock() }
             }
         }
@@ -1464,13 +1470,17 @@ final class Sweep {
         cnt.onItem?(url.path + (files > 1 ? "/ (\(files) files)" : ""), size, ok, toTrash)
     }
 
+    // while it has another name somewhere, its space isn't free
+    private func removed(_ url: URL, _ size: Int64, _ only: Bool?) { done(url, 1, only == true ? size : 0, only != nil) }
+
     // unlink takes a file only, never a folder that has taken its place. Not if you saved it since it was listed.
-    private static func remove(_ url: URL, _ cut: Date) -> Bool {
-        url.withUnsafeFileSystemRepresentation { (p: UnsafePointer<CChar>?) -> Bool in
-            guard let path = p else { return false }
+    // nil: it's still there. true: that was its only name.
+    private static func remove(_ url: URL, _ cut: Date) -> Bool? {
+        url.withUnsafeFileSystemRepresentation { (p: UnsafePointer<CChar>?) -> Bool? in
+            guard let path = p else { return nil }
             var st = stat()
-            guard lstat(path, &st) == 0, Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9 < cut.timeIntervalSince1970 else { return false }
-            return unlink(path) == 0
+            guard lstat(path, &st) == 0, Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9 < cut.timeIntervalSince1970 else { return nil }
+            return unlink(path) == 0 ? st.st_nlink <= 1 : nil
         }
     }
 
@@ -1595,13 +1605,20 @@ enum Engine {
             if let why = canAdd(p, existing: true) { c.refused = why; c.checked = false; c.short = "Not cleaned: \(why). Remove it from the list" }
             list.append(c)
         }
-        let own: [Cat] = list.filter { !$0.isCustom && $0.kind != .frames && !$0.ownFilesStay && $0.extensions == nil && !$0.topLevelOnly }
+        let own: [Cat] = list.filter { $0.kind != .frames && !$0.ownFilesStay && $0.extensions == nil && !$0.topLevelOnly }
         ownRows = own.flatMap { $0.roots.map { Paths.plain($0.path) } }
+        let added: [String] = list.filter { $0.isCustom }.flatMap { $0.roots.map { Paths.plain($0.path) } }
+        ownFiles = Set(added.filter { (p: String) -> Bool in var d: ObjCBool = false; return fm.fileExists(atPath: p, isDirectory: &d) && !d.boolValue })
         return list
     }
     // the folders that have a row of their own on the list, for a folder you added around one (see Cat.within)
     private static var rowsNow: [String] = []
     private static let rowsLock = NSLock()
+    private static var filesNow: Set<String> = []
+    static var ownFiles: Set<String> {   // single files you added
+        get { rowsLock.lock(); defer { rowsLock.unlock() }; return filesNow }
+        set { rowsLock.lock(); filesNow = newValue; rowsLock.unlock() }
+    }
     static var ownRows: [String] {
         get { rowsLock.lock(); defer { rowsLock.unlock() }; return rowsNow }
         set { rowsLock.lock(); rowsNow = newValue; rowsLock.unlock() }
@@ -1762,6 +1779,7 @@ enum Engine {
         let holding: Bool = !delete && c.extensions == nil && !c.byChat && !c.topLevelOnly
         let cutoff = Date().addingTimeInterval(-Double(c.ageMinutes) * 60)
         let kept = keptNow(c)
+        if !delete && c.isCustom && c.roots.contains(where: { (root: URL) -> Bool in var d: ObjCBool = false; return fm.fileExists(atPath: root.path, isDirectory: &d) && d.boolValue }) { _ = Frames.find { cnt.cancel } }   // so what's listed as render leftovers isn't counted here too
         let exclude: Set<String> = c.leave()
         let busy: Set<String> = c.byChat ? Chats.busyIds(c) : []   // nothing of a chat in use goes, not even its old logs
         let live: [String] = c.byChat ? liveRoots(c) : []
@@ -2809,6 +2827,7 @@ final class AppState: ObservableObject {
         // sel: the frozen copies the confirm sheet showed (cleanSelection); the Trash item always runs first, so files
         // moved to the Trash in this clean are never emptied by it
         guard !sel.isEmpty, TestHome.dir == nil else { return }
+        if binBusy { status = "Still working on your last clean's files. Try again in a moment."; return }   // the two never overlap
         let cleanedIDs = Set(sel.map { $0.id })
         let anyWork: Bool = sel.contains { $0.work && $0.kind != .trash }
         for j in cats.indices where !cats[j].remembered && !cleanedIDs.contains(cats[j].id) { cats[j].checked = false }   // ticked, but nothing in it to clean now
@@ -7084,6 +7103,8 @@ enum LogicTest {
         try? FileManager.default.linkItem(atPath: a, toPath: other)
         var l: Cat = item("store", [Paths.parent(a)]); l.linked = true
         check(measured(l).bytes == 0, "a file your project still uses isn't counted as space you get")
+        let gone: Counter = swept(l, false)
+        check(gone.files == 1 && gone.bytes == 0 && exists(other), "nor said to be freed once it's cleaned")
     }
 
     private static func frames(_ h: String) {
@@ -7098,6 +7119,17 @@ enum LogicTest {
         let a: FrameRun? = m.runs.first { $0.dir.hasSuffix("/one/frames") }, b: FrameRun? = m.runs.first { $0.dir.hasSuffix("/two/frames") }
         check(a != nil && a?.why == nil && a?.video != nil && b != nil && b?.why != nil && b?.firm == false, "pictures with a finished video are offered, the others are held back")
         check(m.files == 120 && m.held > 20_000_000, "and counted apart")
+        // a folder you added around them, with another folder and a file you added inside it
+        for f in ["/films/loose.txt", "/films/mine.txt", "/films/sub/x.txt"] { TestRun.put(h + f, 4096, days: 9) }
+        var hub: Cat = item("custom:films", [h + "/films"]); hub.isCustom = true
+        let (rows, files) = (Engine.ownRows, Engine.ownFiles)
+        Engine.ownRows = rows + [h + "/films", h + "/films/sub"]; Engine.ownFiles = [h + "/films/mine.txt"]
+        check(measured(hub).files == 2, "in a folder you added, what has a row of its own isn't counted again")   // loose.txt and the video
+        try? FileManager.default.copyItem(atPath: one + "/one.mp4", toPath: h + "/one.mp4")
+        clean(hub)
+        check(!exists(h + "/films/loose.txt") && exists(h + "/films/mine.txt") && exists(h + "/films/sub/x.txt") && exists(one + "/frames/shot_0001.png"), "and isn't cleaned with it either")
+        try? FileManager.default.copyItem(atPath: h + "/one.mp4", toPath: one + "/one.mp4")
+        Engine.ownRows = rows; Engine.ownFiles = files
         clean(c)
         check(!exists(one + "/frames/shot_0001.png") && exists(one + "/frames/notes.txt") && exists(one + "/one.mp4") && exists(two + "/frames/shot_0001.png"), "only the pictures go: the video, other files and what's held back stay")
         c.checked = false; c.picks = [b?.key ?? ""]

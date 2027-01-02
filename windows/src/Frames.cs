@@ -40,15 +40,17 @@ namespace SpaceHunter
         static readonly string[] Marks = { "package.json", "CLAUDE.md", "AGENTS.md", "README.md", "pyproject.toml", "requirements.txt", "Cargo.toml", "remotion.config.ts" };
 
         public static bool Early;   // the search ran out of time, so there may be more
-        static List<FrameRun> found; static DateTime at; static readonly object gate = new object();
-        public static void Forget() { found = null; }   // after a clean, or when you measure again
+        static List<FrameRun> found; static DateTime at; static volatile bool stale; static readonly object gate = new object();
+        public static volatile string[] Dirs = new string[0];   // the folders they were last found in
+        public static void Forget() { stale = true; }   // after a clean, or when you measure again
 
         // The whole search takes a while, so ticks reuse it; each run is looked at again before anything is deleted.
         public static List<FrameRun> Find(Func<bool> stop)
         {
             lock (gate)
             {
-                if (found != null && (DateTime.UtcNow - at).TotalMinutes < 30) return found;
+                bool again = stale; stale = false;
+                if (found != null && !again && (DateTime.UtcNow - at).TotalMinutes < 30) return found;
                 Early = false; var all = new List<FrameRun>(); var clock = System.Diagnostics.Stopwatch.StartNew();
                 Parallel.ForEach(Places(), new ParallelOptions { MaxDegreeOfParallelism = 4 }, top =>
                 {
@@ -63,7 +65,7 @@ namespace SpaceHunter
                     }
                 });
                 all = all.OrderByDescending(r => r.Bytes).ToList();
-                if (!stop()) { found = all; at = DateTime.UtcNow; }
+                if (stop()) stale = true; else { found = all; at = DateTime.UtcNow; Dirs = all.Select(r => r.Dir.TrimEnd('\\')).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(); }
                 return all;
             }
         }
@@ -121,6 +123,7 @@ namespace SpaceHunter
                 if (!File.Exists(git + "\\index")) return false;
                 string rel = (r.Dir.Substring(r.ProjectDir.TrimEnd('\\').Length) + "\\" + first).TrimStart('\\').Replace('\\', '/'); var l1 = Encoding.GetEncoding(28591);
                 byte[] b; using (var s = new FileStream(git + "\\index", FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) { b = new byte[s.Length]; int n = 0, k; while (n < b.Length && (k = s.Read(b, n, b.Length - n)) > 0) n += k; }
+                if (b.Length > 8 && b[7] == 4) return true;   // that version shortens the names
                 return l1.GetString(b).IndexOf(l1.GetString(Encoding.UTF8.GetBytes(rel)), StringComparison.OrdinalIgnoreCase) >= 0;
             }
             catch { return true; }   // can't tell: then it isn't offered

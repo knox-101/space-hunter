@@ -201,8 +201,8 @@ namespace SpaceHunter
             whatLink.SizeChanged += (s, e) => whatLink.Location = new Point(Theme.D(18) - LinkInset, stopKey.Top + stopKey.Height / 2 - whatLink.Height / 2 - Theme.D(2.4f));
             whatLink.Location = new Point(Theme.D(18) - LinkInset, stopKey.Top + stopKey.Height / 2 - whatLink.Height / 2 - Theme.D(2.4f));
             backLink = Quiet("Put it back"); onlyLink = Quiet("Empty only that from the bin");
-            backLink.LinkClicked += (s, e) => After(() => LastClean.PutBack().Say(), true);
-            onlyLink.LinkClicked += (s, e) => { if (Ask.OnlyThese(this, binned)) After(() => "Emptied from the bin, " + Engine.Fmt(LastClean.EmptyThese()) + " freed", false); };
+            backLink.LinkClicked += (s, e) => { var shown = binned; After(() => LastClean.PutBack(shown).Say(), true); };
+            onlyLink.LinkClicked += (s, e) => { var shown = binned; if (Ask.OnlyThese(this, shown)) After(() => "Emptied from the bin, " + Engine.Fmt(LastClean.EmptyThese(shown)) + " freed", false); };
             whatLink.LocationChanged += (s, e) => PlaceLinks(); whatLink.SizeChanged += (s, e) => PlaceLinks();
             baseH = display.Height; fullH = Theme.D(462);
             try { var di = new DriveInfo(diskRoot); diskTotal = di.TotalSize; freeBefore = di.AvailableFreeSpace; } catch { }
@@ -240,7 +240,7 @@ namespace SpaceHunter
         // Put back, or emptied: off this window's thread, then the display says the new truth.
         void After(Func<string> what, bool back)
         {
-            if (LastClean.Busy) return; LastClean.Busy = true; long had = binned.Sum(b => b.Size); binned = new List<Binned>(); ShowLinks(); undone = back ? "Putting it back\u2026" : "Emptying\u2026"; display.Invalidate();
+            if (LastClean.Busy || LastClean.Cleaning) return; LastClean.Busy = true; long had = binned.Sum(b => b.Size); binned = new List<Binned>(); ShowLinks(); undone = back ? "Putting it back\u2026" : "Emptying\u2026"; display.Invalidate();
             var t = new Thread(() =>
             {
                 string say; try { say = what(); } catch { say = "That didn't work. It's still in the Recycle Bin"; }
@@ -428,7 +428,7 @@ namespace SpaceHunter
 
         void Start()
         {
-            clock.Start(); tick.Start();
+            clock.Start(); tick.Start(); LastClean.Cleaning = true;
             var t = new Thread(() =>
             {
                 LastClean.Begin();
@@ -466,7 +466,7 @@ namespace SpaceHunter
                 foreach (var line in summary) feed.Enqueue("— " + line);
                 try { freeAfter = new DriveInfo(diskRoot).AvailableFreeSpace; } catch { }
                 if (LastClean.Noted) try { binned = LastClean.Still(); } catch { }
-                done = true;
+                LastClean.Cleaning = false; done = true;
             });
             t.IsBackground = true; t.Start();
         }

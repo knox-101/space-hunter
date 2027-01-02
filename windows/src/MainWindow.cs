@@ -1715,9 +1715,10 @@ namespace SpaceHunter
             if (c.PicksGo) { var s = c.Snapshot(); s.Checked = false; s.Bytes = c.PickBytes; s.Files = c.PickFiles; s.Name = c.ByChat ? Chats.PickName(c) : c.Name + " (your picks)"; yield return s; }
         }
 
+        bool BinBusy() { if (LastClean.Busy) status.Text = "Still working on your last clean's files. Try again in a moment."; return LastClean.Busy; }
         void Clean()
         {
-            if (pendingAge.Count > 0) return;
+            if (pendingAge.Count > 0 || BinBusy()) return;
             // the Recycle Bin item always runs first, so files moved to the bin in this clean are never emptied by it
             var originals = cats.Where(c => c.Checked && (c.Blocked || c.Bytes > 0 || c.Files > 0) || c.PicksGo).OrderBy(c => c.Kind == Kind.RecycleBin ? 0 : 1).ToList();
             if (originals.Count == 0) return;
@@ -1730,6 +1731,7 @@ namespace SpaceHunter
                 if (cf.ShowDialog(this) != DialogResult.OK) return;
                 recycle = cf.Recycle;
             }
+            if (BinBusy()) return;   // started while you were reading
             foreach (var c in cats) if (!c.Remembered && !originals.Contains(c)) c.Checked = false;   // ticked, but nothing in it to clean now
             foreach (var c in sel) { c.Recycle = recycle && !work; c.ForGood = work && !recycle; }   // with work in it, the choice is about the work only: tools' files are simply deleted
             // the cleaning window doesn't block: you can keep looking around; Clean waits until this one is done

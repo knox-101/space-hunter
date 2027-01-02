@@ -231,7 +231,7 @@ fn shift(from: &Path, to: &Path) -> bool {
 fn copied(from: &Path, to: &Path) -> bool {
     let mut done = Vec::new();
     if engine::copy_all(from, to, &mut done).is_err() {   // what's in the Trash is all still there: only the half copy goes
-        if !done.is_empty() { let _ = if real_dir(to) { fs::remove_dir_all(to) } else { fs::remove_file(to) }; }
+        engine::uncopy(from, to, &done);
         return false;
     }
     let _ = if real_dir(from) { fs::remove_dir_all(from) } else { fs::remove_file(from) };

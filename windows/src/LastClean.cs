@@ -20,7 +20,8 @@ namespace SpaceHunter
         static readonly object gate = new object();
         static HashSet<string> before, sent; static List<Binned> now; public static volatile bool Noted;   // the running clean's record is written
         public static DateTime At;   // when the recorded clean ran
-        public static volatile bool Busy;
+        public static volatile bool Busy;       // things are being put back, or emptied
+        public static volatile bool Cleaning;   // a clean is running: the two never overlap
 
         // A clean starts: what's in the bins already isn't ours.
         public static void Begin()
@@ -90,6 +91,9 @@ namespace SpaceHunter
             return l;
         }
 
+        // Only what you were shown, as far as it's still there: another clean may have been recorded since.
+        static List<Binned> Of(List<Binned> shown) { var l = Still(); return shown == null ? l : l.Where(b => shown.Any(s => s.When == b.When && s.Info.Equals(b.Info, StringComparison.OrdinalIgnoreCase))).ToList(); }
+
         public class Outcome
         {
             public int Back, Left; public long Bytes;
@@ -102,10 +106,10 @@ namespace SpaceHunter
 
         // Each thing back to where it was. Nothing is ever written over: when something has taken its place, it stays in
         // the bin. A folder that exists again gets back what it's missing.
-        public static Outcome PutBack()
+        public static Outcome PutBack(List<Binned> shown = null)
         {
             var o = new Outcome();
-            foreach (var b in Still().OrderByDescending(x => x.When))
+            foreach (var b in Of(shown).OrderByDescending(x => x.When))
             {
                 bool ok = false;
                 try
@@ -152,9 +156,9 @@ namespace SpaceHunter
         }
 
         // Frees the space of just these. Everything else in the bin stays.
-        public static long EmptyThese()
+        public static long EmptyThese(List<Binned> shown = null)
         {
-            var these = Still(); if (these.Count == 0) return 0;
+            var these = Of(shown); if (these.Count == 0) return 0;
             var cnt = new Counter(); Engine.EmptyBin(cnt, null, new HashSet<string>(these.Select(b => b.Info), StringComparer.OrdinalIgnoreCase));
             Engine.Log("CLEANED " + Engine.Fmt(cnt.Bytes) + ", " + cnt.Files.ToString("N0") + " files; the last clean's own things, emptied from the Recycle Bin");
             return cnt.Bytes;

@@ -96,9 +96,11 @@ fn list(dir: &Path) -> Option<(Vec<Shot>, Vec<PathBuf>)> {
 
 static EARLY: AtomicBool = AtomicBool::new(false);
 static STALE: AtomicBool = AtomicBool::new(false);
+static DIRS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());   // apart from FOUND, which is held during a whole search
 static FOUND: Mutex<Option<(Instant, Vec<Run>)>> = Mutex::new(None);
 
 pub fn early() -> bool { EARLY.load(Ordering::Relaxed) }   // the search ran out of time, so there may be more
+pub fn dirs() -> Vec<PathBuf> { DIRS.lock().unwrap_or_else(|e| e.into_inner()).clone() }   // the folders they were last found in
 pub fn forget() { STALE.store(true, Ordering::Relaxed); }   // after a clean, or when you measure again
 
 // The whole search takes a while, so ticks reuse it; each run is looked at again before anything is deleted.
@@ -128,7 +130,12 @@ pub fn find(cancel: Option<Arc<AtomicBool>>) -> Vec<Run> {
     });
     let mut all = all.into_inner().unwrap_or_else(|e| e.into_inner());
     all.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.key().cmp(&b.key())));
-    if !stop() { *held = Some((Instant::now(), all.clone())); }
+    if stop() { forget(); } else {
+        *held = Some((Instant::now(), all.clone()));
+        let mut d: Vec<PathBuf> = all.iter().map(|r| r.dir.clone()).collect();
+        d.sort(); d.dedup();
+        *DIRS.lock().unwrap_or_else(|e| e.into_inner()) = d;
+    }
     all
 }
 

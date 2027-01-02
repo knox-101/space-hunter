@@ -129,6 +129,7 @@ pub struct Cat {
     pub sessions: bool,                      // one folder for each chat: recent ones are listed apart, one in use always stays
     pub runs: Vec<crate::frames::Run>,       // video render leftovers, as last found
     pub elsewhere: Vec<String>,              // folders in here that are another item's
+    pub added_files: HashSet<PathBuf>,       // in a folder you added: single files you added too, each with its own tick
     pub within: Vec<PathBuf>,                // in a folder you added: the parts that already have a row of their own
     pub linked: bool,
     pub keep_like: Option<String>,
@@ -212,6 +213,7 @@ impl Cat {
     pub fn goes_to_trash(&self, choice: bool, any_work: bool) -> bool { choice && self.kind != Kind::Trash && (!any_work || self.work()) }
     // Something in this tool's folder that could be work (your documents, an AI tool's working folder): it is left where it is.
     pub fn stays(&self, p: &Path, dir: bool) -> bool {
+        if self.is_custom && self.added_files.contains(p) { return true; }
         if self.keep_like.as_deref().map(|k| kept_like(k, p)).unwrap_or(false) { return true; }
         if !self.own_files_stay && self.keep_inside.is_empty() { return false; }
         let rel = match self.roots.iter().filter_map(|r| p.strip_prefix(r).ok()).next() { Some(r) => r, None => return false };
@@ -243,6 +245,8 @@ impl Cat {
         let mut s = self.exclude.clone();
         for p in &self.elsewhere { for r in expand(p) { for d in dirs(&r) { s.insert(d.to_string_lossy().to_string()); } } }
         for w in &self.within { s.insert(w.to_string_lossy().to_string()); }
+        // render leftovers too: each run is listed, or held back, there
+        if self.is_custom { for d in crate::frames::dirs() { if self.roots.iter().any(|r| d != *r && d.starts_with(r)) { s.insert(d.to_string_lossy().to_string()); } } }
         s
     }
     // Held back: recent work, or render frames with no finished video. Said on the row, and ticked only by you.
@@ -657,6 +661,7 @@ pub fn build() -> Vec<Cat> {
             .chain(custom::all().iter().map(PathBuf::from).filter(|r| *r != path && r.starts_with(&path) && is_dir(r))).collect();
         list.push(Cat {
             within,
+            added_files: custom::all().iter().map(PathBuf::from).filter(|r| *r != path && r.starts_with(&path) && !is_dir(r)).collect(),
             id: format!("custom:{}", p), name: format!("{}  (your folder)", name), level: Level::Caution, kind: Kind::Contents,
             admin: false, roots: vec![path], exclude: HashSet::new(), extensions: None, top_level_only: false, is_custom: true,
             default_age: 30 * DAY, age_minutes: 30 * DAY, last_age: 30 * DAY, checked: false, files: 0, bytes: 0, scanned: false, blocked: false,
@@ -798,7 +803,7 @@ pub fn home_trash(path: &Path, bin: &Path) -> std::io::Result<()> {
     let mut done: Vec<(PathBuf, fs::Metadata)> = Vec::new();
     let copied = write!(out, "[Trash Info]\nPath={}\nDeletionDate={}\n", from, when).and_then(|_| copy_all(path, &to, &mut done));
     if let Err(e) = copied {   // the originals are all still there: only the half copy goes
-        let _ = if is_dir(&to) { fs::remove_dir_all(&to) } else { fs::remove_file(&to) };
+        uncopy(path, &to, &done);
         let _ = fs::remove_file(&note);
         return Err(e);
     }
@@ -813,16 +818,28 @@ pub fn home_trash(path: &Path, bin: &Path) -> std::io::Result<()> {
 
 pub fn copy_all(from: &Path, to: &Path, done: &mut Vec<(PathBuf, fs::Metadata)>) -> std::io::Result<()> {
     let m = fs::symlink_metadata(from)?;
-    done.push((from.to_path_buf(), m.clone()));
     if m.is_dir() {
         fs::create_dir(to)?;
+        done.push((from.to_path_buf(), m.clone()));
         for e in fs::read_dir(from)? { let e = e?; copy_all(&e.path(), &to.join(e.file_name()), done)?; }
         return Ok(());
     }
     if !m.is_file() { return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput)); }   // never a link or a device
-    if fs::copy(from, to)? != m.len() { return Err(std::io::Error::from(std::io::ErrorKind::Other)); }
-    if let Ok(t) = m.modified() { if let Ok(f) = fs::OpenOptions::new().write(true).open(to) { let _ = f.set_modified(t); } }
+    let mut a = fs::File::open(from)?;
+    let mut b = fs::OpenOptions::new().write(true).create_new(true).open(to)?;   // never over something that's there
+    done.push((from.to_path_buf(), m.clone()));
+    if std::io::copy(&mut a, &mut b)? != m.len() { return Err(std::io::Error::from(std::io::ErrorKind::Other)); }
+    let _ = b.set_permissions(m.permissions());
+    if let Ok(t) = m.modified() { let _ = b.set_modified(t); }
     Ok(())
+}
+
+// A copy that failed halfway: only what it made itself goes, never what somebody else put there.
+pub fn uncopy(from: &Path, to: &Path, done: &[(PathBuf, fs::Metadata)]) {
+    for (p, m) in done.iter().rev() {
+        let at = match p.strip_prefix(from) { Ok(r) if r.as_os_str().is_empty() => to.to_path_buf(), Ok(r) => to.join(r), Err(_) => continue };
+        let _ = if m.is_dir() { fs::remove_dir(&at) } else { fs::remove_file(&at) };
+    }
 }
 
 // One clean's file work. wants: every rule for a file except its age.
@@ -1026,6 +1043,7 @@ pub fn process(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter) {
     kept.extend(keep::builtin());   // Space Hunter itself, always
     kept.extend(c.kept_then.iter().cloned());
     if !c.admin { kept.extend(custom::skip()); }   // what you unticked under "What's inside"
+    if !delete && c.is_custom && c.roots.iter().any(|r| is_dir(r)) { crate::frames::find(cnt.cancel.clone()); }   // so what's listed as render leftovers isn't counted here too
     let leave = c.leave();
     let busy = if c.by_chat { crate::chats::busy_ids(c) } else { HashSet::new() };   // a chat used in the last hour stays whole
     // in a folder you added, a project's history stays whole for as long as anything in that project is newer than the age

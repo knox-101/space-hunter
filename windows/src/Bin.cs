@@ -98,12 +98,13 @@ namespace SpaceHunter
         {
             if (openBox.Contains(X(e), Y(e))) { try { Process.Start("explorer.exe", "shell:RecycleBinFolder"); } catch { } }
             else if (moreBox.Contains(X(e), Y(e))) { all = true; Fit(); }
-            else if (backBox.Contains(X(e), Y(e))) Do(() => LastClean.PutBack().Say());
-            else if (onlyBox.Contains(X(e), Y(e)) && Ask.OnlyThese(FindForm(), ours)) Do(() => Engine.Fmt(LastClean.EmptyThese()) + " freed. The rest of your bin is as it was");
+            else if (backBox.Contains(X(e), Y(e))) { var shown = ours; Do(() => LastClean.PutBack(shown).Say()); }
+            else if (onlyBox.Contains(X(e), Y(e))) { var shown = ours; if (Ask.OnlyThese(FindForm(), shown)) Do(() => Engine.Fmt(LastClean.EmptyThese(shown)) + " freed. The rest of your bin is as it was"); }
         }
 
         void Do(Func<string> what)
         {
+            if (LastClean.Cleaning) { told = "Wait until the cleaning is done"; Fit(); return; }
             if (LastClean.Busy) return; LastClean.Busy = true; ours = null; told = "Working\u2026"; Fit();
             new Thread(() =>
             {

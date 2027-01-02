@@ -573,7 +573,7 @@
     },
     {
       "id": "aitemp", "view": "sessions", "name": "AI tools' working files (Temp)", "level": "caution", "age": "14d", "kind": "subfolders",
-      "paths": ["$TMPDIR/claude*", "$TMPDIR/codex*", "$TMPDIR/gemini*", "$TMPDIR/cursor*", "$TMPDIR/antigravity*", "$TMPDIR/windsurf*", "$TMPDIR/copilot*", "$TMPDIR/opencode*", "$TMPDIR/openclaw*", "$TMPDIR/aider*", "$TMPDIR/goose*", "$TMPDIR/kiro*", "$TMPDIR/cline*", "$TMPDIR/roo-*", "$TMPDIR/kilo*", "$TMPDIR/qwen*", "$TMPDIR/amp-*", "$TMPDIR/trae*", "$TMPDIR/muse-*", "$TMPDIR/manus*", "$TMPDIR/devin*", "$TMPDIR/grok*", "$TMPDIR/droid-*", "$TMPDIR/factory-*", "$TMPDIR/junie*", "$TMPDIR/warp-*", "$TMPDIR/zed-*", "$TMPDIR/playwright-mcp*"],
+      "paths": ["$TMPDIR/claude*/*", "$TMPDIR/codex*", "$TMPDIR/gemini*", "$TMPDIR/cursor*", "$TMPDIR/antigravity*", "$TMPDIR/windsurf*", "$TMPDIR/copilot*", "$TMPDIR/opencode*", "$TMPDIR/openclaw*", "$TMPDIR/aider*", "$TMPDIR/goose*", "$TMPDIR/kiro*", "$TMPDIR/cline*", "$TMPDIR/roo-*", "$TMPDIR/kilo*", "$TMPDIR/qwen*", "$TMPDIR/amp-*", "$TMPDIR/trae*", "$TMPDIR/muse-*", "$TMPDIR/manus*", "$TMPDIR/devin*", "$TMPDIR/grok*", "$TMPDIR/droid-*", "$TMPDIR/factory-*", "$TMPDIR/junie*", "$TMPDIR/warp-*", "$TMPDIR/zed-*", "$TMPDIR/playwright-mcp*"],
       "short": "May hold real work",
       "plain": "Scripts, pictures and drafts AI tools made in the temporary folder. The chats themselves stay.",
       "keep": "Check first. Some may be your work. It goes to the Trash, so you can still put it back.",

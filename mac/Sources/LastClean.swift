@@ -65,7 +65,7 @@ enum LastClean {
         return lines.dropFirst().compactMap { (line: String) -> Binned? in
             guard let b = parse(line), inTrash(b.at) else { return nil }
             var st = stat()
-            if lstat(b.at, &st) == 0 { return b.node == 0 || UInt64(st.st_ino) == b.node ? b : nil }
+            if lstat(b.at, &st) == 0 { return b.node != 0 && UInt64(st.st_ino) == b.node ? b : nil }   // not seen back then: can't be told from another with its name
             return errno == EPERM || errno == EACCES ? b : nil   // there as far as we know; macOS won't let us look
         }
     }

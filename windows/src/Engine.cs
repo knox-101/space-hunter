@@ -74,11 +74,16 @@ namespace SpaceHunter
             x.UnionWith(Within()); return x;
         }
         // A folder you added around another item's folders: that item has its own row, so it's counted and cleaned there only.
-        public static List<Category> Listed = new List<Category>();
+        static List<Category> listed = new List<Category>(); static HashSet<string> addedFiles = new HashSet<string>();
+        public static List<Category> Listed
+        {
+            get { return listed; }
+            set { listed = value; addedFiles = new HashSet<string>(value.Where(o => o.IsCustom).SelectMany(o => o.Roots).Where(File.Exists), StringComparer.OrdinalIgnoreCase); }
+        }
         public IEnumerable<string> Within()
         {
             if (!IsCustom) return new string[0];
-            return Listed.Where(o => !o.IsCustom && o.Kind != Kind.Frames && !o.OwnFilesStay && o.Extensions == null && !o.TopLevelOnly).SelectMany(o => o.Roots)
+            return Listed.Where(o => o.Kind != Kind.Frames && !o.OwnFilesStay && o.Extensions == null && !o.TopLevelOnly).SelectMany(o => o.Roots).Concat(Frames.Dirs)   // render leftovers too: each run is listed, or held back, there
                 .Where(r => Roots.Any(m => r.StartsWith(m.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))).ToList();
         }
         public bool Linked;                             // its files can have a second name in your projects
@@ -117,6 +122,7 @@ namespace SpaceHunter
         // Something in this tool's folder that could be work: it is left where it is.
         public bool Stays(string path, bool dir)
         {
+            if (IsCustom) return addedFiles.Contains(path);   // a file you added by itself has its own tick
             if (!SomeStay) return false;
             if (KeepLike != null && KeepLike.IsMatch(path)) return true;
             string root = Roots.FirstOrDefault(r => path.StartsWith(r.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)); if (root == null) return false;
@@ -430,6 +436,7 @@ namespace SpaceHunter
         public static void Process(Category c, bool delete, Counter cnt)
         {
             if (c.Blocked) return;   // system folder: measured and cleaned by the permission helper
+            if (!delete && c.IsCustom && c.Roots.Any(Directory.Exists)) Frames.Find(() => cnt.Cancel);   // so what's listed as render leftovers isn't counted here too
             DateTime cutoff = DateTime.UtcNow.AddMinutes(-c.AgeMinutes).ToLocalTime(), lately = DateTime.UtcNow.AddMinutes(-Chats.BusyMinutes).ToLocalTime();
             var exclude = c.Leave(); var busy = c.ByChat ? Chats.BusyIds(c) : null;   // nothing of a chat in use goes, not even its old logs
 
@@ -519,7 +526,7 @@ namespace SpaceHunter
                 if ((rd.Attributes & FileAttributes.ReparsePoint) != 0) continue;   // never follow a root that is a link
                 if (Keep.IsKept(rd.FullName)) { Hold(rd.FullName, cnt, exclude); continue; }
                 var ext = c.Extensions; var live = c.IsCustom && c.AgeMinutes > 0 ? LiveHistory(cutoff) : null;
-                Func<Item, bool> wanted = f => (ext == null || ext.Contains(f.Extension)) && !(c.ByChat && (Chats.IsNameOfLiveChat(f) || busy.Contains(Chats.IdOf(root.TrimEnd('\\'), f.Path)))) && !(c.SomeStay && c.Stays(f.Path, false)) && !(live != null && live(f.Path));
+                Func<Item, bool> wanted = f => (ext == null || ext.Contains(f.Extension)) && !(c.ByChat && (Chats.IsNameOfLiveChat(f) || busy.Contains(Chats.IdOf(root.TrimEnd('\\'), f.Path)))) && !((c.SomeStay || c.IsCustom) && c.Stays(f.Path, false)) && !(live != null && live(f.Path));
                 Action<Item> each = f => { if (wanted(f)) Handle(f, cutoff, delete, cnt, bin); };
                 if (c.Kind == Kind.Contents && c.TopLevelOnly)
                 {

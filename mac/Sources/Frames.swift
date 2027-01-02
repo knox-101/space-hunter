@@ -40,7 +40,11 @@ enum Frames {
     private static var found: [FrameRun]? = nil
     private static var at = Date.distantPast
     private static let gate = NSLock()
-    static func forget() { gate.lock(); found = nil; gate.unlock() }   // after a clean, or when you measure again
+    private static let small = NSLock()          // never held for long: the window asks for these two
+    private static var stale = false
+    private static var dirsNow: [String] = []
+    static func forget() { small.lock(); stale = true; small.unlock() }   // after a clean, or when you measure again
+    static var dirs: [String] { small.lock(); defer { small.unlock() }; return dirsNow }   // the folders they were last found in
 
     // "shot_0001.png": its name, its number and its ending
     static func split(_ name: String) -> (stem: String, number: Int, ext: String)? {
@@ -71,7 +75,8 @@ enum Frames {
     // The whole search takes a while, so ticks reuse it; each run is looked at again before anything is deleted.
     static func find(_ stop: @escaping () -> Bool) -> [FrameRun] {
         gate.lock(); defer { gate.unlock() }
-        if let f = found, Date().timeIntervalSince(at) < 1800 { return f }
+        small.lock(); let again = stale; stale = false; small.unlock()
+        if !again, let f = found, Date().timeIntervalSince(at) < 1800 { return f }
         let start = Date()
         let tops: [String] = places()
         let lock = NSLock()
@@ -91,7 +96,10 @@ enum Frames {
         }
         all.sort { $0.bytes != $1.bytes ? $0.bytes > $1.bytes : $0.key < $1.key }
         early = late
-        if !stop() { found = all; at = Date() }
+        if stop() { forget() } else {
+            found = all; at = Date()
+            small.lock(); dirsNow = Array(Set(all.map { $0.dir })); small.unlock()
+        }
         return all
     }
 
@@ -183,6 +191,7 @@ enum Frames {
         }
         if !Engine.fm.fileExists(atPath: git + "/index") { return false }
         guard let data = try? Data(contentsOf: URL(fileURLWithPath: git + "/index")) else { return true }   // can't tell: then it isn't offered
+        if data.count > 8 && data[7] == 4 { return true }   // that version shortens the names
         let inner: String = String(r.dir.dropFirst(r.project.count)) + "/" + first
         let rel = String(inner.dropFirst())
         return [rel, rel.precomposedStringWithCanonicalMapping].contains { data.range(of: Data($0.utf8)) != nil }

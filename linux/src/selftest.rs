@@ -397,6 +397,24 @@ fn leftovers(home: &Path, check: &dyn Fn(&str, bool)) {
     check("frames without one are held back", m.held == waiting.bytes && !waiting.firm && waiting.why.is_some());
     c.runs = m.runs; c.bytes = m.bytes; c.files = m.files; c.held = m.held;
     check("and said apart", c.held_back() == waiting.bytes && !c.only_held());
+    // a folder you added around them, and a file in it you added by itself
+    for f in ["film/loose", "film/mine"] { put(&home.join(f), "x", 40); }
+    let mut hub = cat(&home.join("film"), true);
+    hub.is_custom = true;
+    hub.added_files = [home.join("film/mine")].into_iter().collect();
+    check("in a folder you added, what has a row of its own isn't counted again", measure(&hub).files == 2);   // loose and the video
+    hub.roots = vec![home.join("film")];
+    hub.keep_like = None;
+    fs::rename(home.join("film/renders/final.mp4"), home.join("final.mp4")).ok();
+    clean(&hub);
+    fs::rename(home.join("final.mp4"), home.join("film/renders/final.mp4")).ok();
+    check("and isn't cleaned with it either", !home.join("film/loose").exists() && home.join("film/mine").exists() && ready.dir.join("frame_0000.png").exists());
+    let (a, b) = (home.join("w/copy/from"), home.join("w/copy/to"));
+    put(&a.join("x"), "new", 5); put(&b.join("x"), "theirs", 5);
+    let mut made = Vec::new();
+    let failed = engine::copy_all(&a, &b, &mut made).is_err();
+    engine::uncopy(&a, &b, &made);
+    check("a copy never touches what's already there", failed && fs::read_to_string(b.join("x")).map(|t| t.starts_with("theirs")).unwrap_or(false));
     let (n, _) = watched(&c, true, false);
     check("only the frames go, and to the Trash", n.files == 120 && n.trashed == m.bytes && home.join("film/renders/main/notes.txt").exists() && home.join("film/renders/final.mp4").exists() && !ready.dir.join("frame_0000.png").exists());
     check("held-back frames stay", waiting.dir.join("frame_0000.png").exists());

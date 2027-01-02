@@ -224,7 +224,7 @@ fn numbers_in(line: &str) -> HashSet<String> {
     let mut v = HashSet::new();
     let slashes = |s: &str| -> Option<usize> { let n = s.bytes().take_while(|b| *b == b'/' || *b == b'\\').count(); if n > 0 { Some(n) } else { None } };
     for (i, _) in line.match_indices("claude") {
-        let s = &line[i + 6..];
+        let s = line[i + 6..].trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.');   // claude, or claude-1000
         let s = match slashes(s) { Some(n) => &s[n..], None => continue };
         let s = match s.strip_prefix('s') { Some(s) => s, None => continue };
         let s = match slashes(s) { Some(n) => &s[n..], None => continue };
@@ -237,7 +237,7 @@ fn numbers_in(line: &str) -> HashSet<String> {
 
 fn file_name(p: &Path) -> String { p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default() }
 fn is_number(s: &str) -> bool { s.len() >= 6 && s.bytes().all(|b| b.is_ascii_digit()) }
-fn is_numbered(folder: &Path) -> bool { is_number(&file_name(folder)) && folder.parent().map(|p| p.ends_with("claude/s")).unwrap_or(false) }
+fn is_numbered(folder: &Path) -> bool { is_number(&file_name(folder)) && folder.parent().filter(|p| p.ends_with("s")).and_then(|p| p.parent()).map(|p| file_name(p).starts_with("claude")).unwrap_or(false) }
 
 fn main_of_work(folder: &Path) -> Option<PathBuf> {
     let name = file_name(folder);
