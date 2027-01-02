@@ -1248,7 +1248,7 @@ namespace SpaceHunter
             topKeys.GuideClicked += (s, e) => StartGuide(0);
             var keys = new Panel { Dock = DockStyle.Bottom, Height = Theme.D(64), BackColor = Theme.Chassis };
             finderKey = new Key("storage map") { Accent = true }; protectKey = new Key("protected folders"); resetKey = new Key("back to recommended");
-            cleanKey = new Key("clean", true);
+            cleanKey = new Key("clean", true); cleanKey.Least = Theme.D(190);
             cleanKey.Font = Theme.Semi(11.5f); cleanKey.Height = Theme.D(46); cleanKey.MinimumSize = Theme.D(240, 46); cleanKey.FitWidth();
             keys.Controls.AddRange(new Control[] { finderKey, protectKey, resetKey, cleanKey });
             keys.Resize += (s, e) => PlaceKeys(keys);
@@ -1525,7 +1525,7 @@ namespace SpaceHunter
             disp.ScanDone = cats.Count(c => c.Scanned); disp.ScanTotal = cats.Count;
             disp.SetScanning(busy); PutDisks(busy);
             disp.Invalidate(); tiers.Invalidate(); list.Invalidate();
-            cleanKey.Text = cleaning ? "show cleaning" : busy ? "scanning …" : CleanWords(disp.Selected, cats.Sum(c => c.On.Select((z, i) => c.BinOn(i)).Sum()));   // the key you're waiting for says why
+            cleanKey.Text = cleaning ? "show cleaning" : busy ? "scanning …" : "clean";   // the amount is in the display above; what goes now and what waits is in the next window
             cleanKey.Busy = busy && !cleaning; if (cats.Count > 0) cleanKey.Progress = cats.Count(c => c.Scanned) / (float)cats.Count;
             cleanKey.Enabled = cleaning || !busy && cats.Any(c => c.Checked && (c.Blocked || c.Scanned && (c.Bytes > 0 || c.Files > 0)) || c.PicksGo);
             resetKey.Enabled = !cleaning;   // ticks and ages stay as they were until the clean is done
@@ -1716,8 +1716,6 @@ namespace SpaceHunter
             if (c.PicksGo) { var s = c.Snapshot(); s.Checked = false; s.Bytes = c.PickBytes; s.Files = c.PickFiles; s.Name = c.ByChat ? Chats.PickName(c) : c.Name + " (your picks)"; yield return s; }
         }
 
-        // what's free at once and what waits in the bin are never one figure
-        static string CleanWords(long all, long bin) { return bin < 1 << 20 || all - bin < 1 << 20 ? "clean " + Engine.Fmt(all) : "clean " + Engine.Fmt(all - bin) + " + bin " + Engine.Fmt(bin); }
         bool BinBusy() { if (LastClean.Busy) status.Text = "Still working on your last clean's files. Try again in a moment."; return LastClean.Busy; }
         void Clean()
         {

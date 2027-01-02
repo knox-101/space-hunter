@@ -529,6 +529,7 @@ pub fn build(app: &gtk::Application, opts: Opts) -> Rc<Ui> {
     let reset = key("back to recommended", &[]);
     reset.set_margin_end(4);
     let clean = key("clean", &["primary"]);
+    clean.set_width_request(190);
     // while scanning, over the Clean key: a faint orange fill to the share of items measured, and a soft light band
     // passing over every 1.6 s, moved by the frame clock (only while it's shown)
     let clean_wrap = gtk::Overlay::new();
@@ -1075,11 +1076,7 @@ fn refresh_top(u: &Rc<Ui>) {
     let can_clean = st.pending == 0 && st.cats.iter().any(|c| c.checked && (c.bytes > 0 || c.files > 0) || c.picks_go());
     u.sheen.set_visible(st.pending > 0 && !st.cleaning);
     if !st.cats.is_empty() { u.sheen_p.set(st.cats.iter().filter(|c| c.scanned).count() as f64 / st.cats.len() as f64); }
-    u.clean.set_label(&if st.cleaning { "SHOW CLEANING".to_string() } else if st.pending > 0 { "SCANNING …".to_string() } else { {
-        // what's free at once and what waits in the Trash are never one figure
-        let bin: u64 = st.cats.iter().flat_map(|c| c.bin_on().into_iter().flat_map(|o| o.values().map(|x| x.1))).sum();
-        if bin < 1 << 20 || selected.saturating_sub(bin) < 1 << 20 { format!("CLEAN {}", fmt(selected)) } else { format!("CLEAN {} + TRASH {}", fmt(selected - bin), fmt(bin)) }
-    } });
+    u.clean.set_label(&if st.cleaning { "SHOW CLEANING".to_string() } else if st.pending > 0 { "SCANNING …".to_string() } else { "CLEAN".to_string() });   // the amount is in the display above; what goes now and what waits is in the next window
     u.clean.set_sensitive(st.cleaning || can_clean);
     // the rail redraws from the state; the marker sits under the open section unless it's sliding there
     if !u.sliding.get() { u.mark.set(ORDER.iter().position(|l| *l == st.tier).unwrap_or(0) as f64); }

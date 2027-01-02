@@ -374,9 +374,10 @@ namespace SpaceHunter
             Text = text;
             FitWidth();
         }
+        public int Least;   // never narrower than this, so it keeps its place when its words change
         public void FitWidth()
         {
-            using (var g = CreateGraphics()) { Theme.Hq(g); Width = (int)Math.Ceiling(g.MeasureString(Text.ToUpperInvariant(), Font).Width) + Theme.D(accent ? 54 : 30); }
+            using (var g = CreateGraphics()) { Theme.Hq(g); Width = Math.Max(Least, (int)Math.Ceiling(g.MeasureString(Text.ToUpperInvariant(), Font).Width) + Theme.D(accent ? 54 : 30)); }
         }
         protected override void OnTextChanged(EventArgs e) { base.OnTextChanged(e); FitWidth(); Invalidate(); }
         protected override void OnFontChanged(EventArgs e) { base.OnFontChanged(e); FitWidth(); Invalidate(); }

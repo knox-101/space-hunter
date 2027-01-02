@@ -2602,13 +2602,6 @@ final class AppState: ObservableObject {
 
     var open: Cat? { cats.first { $0.id == openID } }
     var selectedBytes: Int64 { cats.filter { $0.included }.reduce(0) { $0 + $1.cleanBytes } }
-    // what's free at once and what waits in the Trash are never one figure
-    var cleanWords: String {
-        let all: Int64 = selectedBytes
-        var bin: Int64 = 0
-        for c in cats where c.included { for d in Set(c.on.keys).union(c.pickOn.keys) { bin += c.binOn(d) } }
-        return bin < 1_048_576 || all - bin < 1_048_576 ? "Clean " + Engine.fmt(all) : "Clean " + Engine.fmt(all - bin) + " + Trash " + Engine.fmt(bin)
-    }
     var heldBack: Int64 { cats.filter { !$0.included }.reduce(0) { $0 + $1.heldBack } }
     // the section with the most you haven't ticked
     var mostUnticked: Level? {
@@ -3337,8 +3330,9 @@ struct MainView: View {
                 Button("Back to recommended") { state.resetAll() }.buttonStyle(KeyStyle())
                     .guidePart(6)
                     .padding(.trailing, 4)
-                Button(state.cleanRunning ? "Show cleaning" : state.scanning > 0 ? "Scanning …" : state.cleanWords) {
-                    if state.cleaning { openWindow(id: "cleaning") } else { confirm = true }
+                // the amount is in the display above; what goes now and what waits is in the next window
+                Button(action: { if state.cleaning { openWindow(id: "cleaning") } else { confirm = true } }) {
+                    Text(state.cleanRunning ? "Show cleaning" : state.scanning > 0 ? "Scanning …" : "Clean").frame(minWidth: 130)
                 }
                 .buttonStyle(KeyStyle(primary: true, big: true))
                 .disabled(!state.cleaning && (state.scanning > 0 || state.selectedBytes == 0))
