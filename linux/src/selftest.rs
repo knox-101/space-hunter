@@ -366,11 +366,13 @@ fn put_back(home: &Path, check: &dyn Fn(&str, bool)) {
     let ours = run(&r);
     check("a clean remembers what it put in the Trash", lastclean::noted() && ours.len() == 2 && !r.join("a").exists() && !r.join("sub").exists());
     put(&r.join("a"), "newer", 0);
-    let o = lastclean::put_back();
+    let o = lastclean::put_back(&ours);
     check("put back: each thing is where it was", o.back == 1 && r.join("sub/x").exists() && r.join("sub/y").exists());
     check("put back never writes over anything", o.left == 1 && fs::read_to_string(r.join("a")).unwrap_or_default().starts_with("newer") && lastclean::still().1.len() == 1);
     let others = fs::read_dir(&bin).map(|d| d.count()).unwrap_or(0);
-    let freed = lastclean::empty_these();
+    let freed = lastclean::empty_these(&[]);
+    check("only what you were shown is emptied", freed == 0 && lastclean::still().1.len() == 1);
+    let freed = lastclean::empty_these(&ours);
     check("emptying only this leaves the rest of the Trash", freed > 0 && lastclean::still().1.is_empty() && others > 1 && fs::read_dir(&bin).map(|d| d.count()).unwrap_or(0) == others - 1);
     // the folder it was in leads somewhere else now
     let r = home.join("w/gone");
@@ -379,7 +381,7 @@ fn put_back(home: &Path, check: &dyn Fn(&str, bool)) {
     let _ = fs::create_dir_all(home.join("w/elsewhere"));
     let _ = fs::remove_dir(r.join("in"));
     let _ = std::os::unix::fs::symlink(home.join("w/elsewhere"), r.join("in"));
-    let o = lastclean::put_back();
+    let o = lastclean::put_back(&ours);
     check("put back never goes through a link", ours.len() == 1 && o.back == 0 && o.left == 1 && !home.join("w/elsewhere/only").exists());
 }
 

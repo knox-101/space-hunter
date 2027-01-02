@@ -163,24 +163,27 @@ pub fn still() -> (SystemTime, Vec<Entry>) {
 }
 
 #[derive(Default)]
-pub struct Outcome { pub back: u64, pub left: u64, pub bytes: u64 }
+pub struct Outcome { pub back: u64, pub left: u64, pub taken: bool, pub bytes: u64 }
 
 impl Outcome {
     pub fn say(&self) -> String {
         let a = if self.back == 0 { "Nothing could be put back".to_string() } else { format!("Put back {} item{}, {}", thousands(self.back), if self.back == 1 { "" } else { "s" }, fmt(self.bytes)) };
-        if self.left == 0 { a } else { format!("{}. {} stay{} in the Trash: something else is in its place now", a, thousands(self.left), if self.left == 1 { "s" } else { "" }) }
+        if self.left == 0 { a } else { format!("{}. {} stay{} in the Trash: {}", a, thousands(self.left), if self.left == 1 { "s" } else { "" }, if self.taken { "something else is in its place now" } else { "it couldn't be moved" }) }
     }
 }
 
+// Only what you were shown, as far as it's still there: another clean may have been recorded since.
+fn of(shown: &[Entry]) -> Vec<Entry> { still().1.into_iter().filter(|e| shown.iter().any(|s| s.info == e.info && s.when == e.when && s.to == e.to)).collect() }
+
 // Each thing back to where it was. Nothing is ever written over: when something has taken its place, it stays in the
 // Trash. A folder that exists again gets back what it's missing.
-pub fn put_back() -> Outcome {
+pub fn put_back(shown: &[Entry]) -> Outcome {
     let mut o = Outcome::default();
-    let mut all = still().1;
+    let mut all = of(shown);
     all.sort_by(|a, b| b.when.cmp(&a.when).then_with(|| a.to.cmp(&b.to)));
     for e in all {
         let ok = back(&e);
-        if ok { let _ = fs::remove_file(&e.info); o.back += 1; o.bytes += e.size; } else { o.left += 1; }
+        if ok { let _ = fs::remove_file(&e.info); o.back += 1; o.bytes += e.size; } else { o.left += 1; o.taken |= fs::symlink_metadata(&e.to).is_ok(); }
     }
     o
 }
@@ -239,9 +242,9 @@ fn copied(from: &Path, to: &Path) -> bool {
 }
 
 // Frees the space of just these. Everything else in the Trash stays.
-pub fn empty_these() -> u64 {
+pub fn empty_these(shown: &[Entry]) -> u64 {
     let mut freed = 0;
-    for e in still().1 {
+    for e in of(shown) {
         let d = match e.data() { Some(d) => d, None => continue };
         let ok = if real_dir(&d) { fs::remove_dir_all(&d).is_ok() } else { fs::remove_file(&d).is_ok() };
         if ok { let _ = fs::remove_file(&e.info); freed += e.size; }

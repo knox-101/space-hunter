@@ -2602,6 +2602,13 @@ final class AppState: ObservableObject {
 
     var open: Cat? { cats.first { $0.id == openID } }
     var selectedBytes: Int64 { cats.filter { $0.included }.reduce(0) { $0 + $1.cleanBytes } }
+    // what's free at once and what waits in the Trash are never one figure
+    var cleanWords: String {
+        let all: Int64 = selectedBytes
+        var bin: Int64 = 0
+        for c in cats where c.included { for d in Set(c.on.keys).union(c.pickOn.keys) { bin += c.binOn(d) } }
+        return bin < 1_048_576 || all - bin < 1_048_576 ? "Clean " + Engine.fmt(all) : "Clean " + Engine.fmt(all - bin) + " + Trash " + Engine.fmt(bin)
+    }
     var heldBack: Int64 { cats.filter { !$0.included }.reduce(0) { $0 + $1.heldBack } }
     // the section with the most you haven't ticked
     var mostUnticked: Level? {
@@ -3330,7 +3337,7 @@ struct MainView: View {
                 Button("Back to recommended") { state.resetAll() }.buttonStyle(KeyStyle())
                     .guidePart(6)
                     .padding(.trailing, 4)
-                Button(state.cleanRunning ? "Show cleaning" : state.scanning > 0 ? "Scanning …" : "Clean \(Engine.fmt(state.selectedBytes))") {
+                Button(state.cleanRunning ? "Show cleaning" : state.scanning > 0 ? "Scanning …" : state.cleanWords) {
                     if state.cleaning { openWindow(id: "cleaning") } else { confirm = true }
                 }
                 .buttonStyle(KeyStyle(primary: true, big: true))
@@ -4005,7 +4012,7 @@ struct Row: View {
     static func about(_ c: Cat) -> String {
         var age = ""
         if c.ageChoice { age = c.ageMinutes > 0 ? "  ·  older than " + Engine.fmtAge(c.ageMinutes) : "  ·  everything" }
-        else if c.kind == .contents || c.kind == .subfolders { age = "  ·  all of it" }
+        else if c.kind == .contents || c.kind == .subfolders { age = c.stayLine.isEmpty ? "  ·  all of it" : "" }
         var stays = ""
         if c.plus { stays = "  ·  with " + (c.pickBytes < 0 ? "…" : Engine.fmt(c.pickBytes)) + " of yours" }
         if !c.stayLine.isEmpty { stays += "  ·  " + c.stayLine }
@@ -4050,7 +4057,7 @@ struct RowOpen: View {
     let c: Cat
     var body: some View {
         let others: Int64 = c.elsewhere.isEmpty ? 0 : state.cats.filter { $0.id == "aitemp" }.reduce(Int64(0)) { $0 + $1.bytes + $1.heldBack }
-        let plain: String = c.plainLine + (others >= 1_048_576 ? " Another " + Engine.fmt(others) + " here is AI tools' working files: see Deep clean." : "")
+        let plain: String = c.plainLine + (others >= 1_048_576 ? " Another " + Engine.fmt(others) + " here is AI tools' working files: open Deep clean to choose." : "")
         let keep: String = c.keepLine
         VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -4399,7 +4406,7 @@ struct ConfirmSheet: View {
                     }
                 }
             }
-            Text(work ? "What won't come back" : "How to clean").font(Theme.semi(13)).foregroundColor(Theme.muted).padding(.top, 8)
+            Text(work ? "What can't be rebuilt" : "How to clean").font(Theme.semi(13)).foregroundColor(Theme.muted).padding(.top, 8)
             HStack(spacing: 4) {
                 Button("Permanently delete") { toTrash = false; chosen = true }.buttonStyle(KeyStyle(toggled: !trashing))
                 Button("Move to Trash") { toTrash = true; chosen = true }.buttonStyle(KeyStyle(toggled: trashing))
@@ -4424,7 +4431,7 @@ struct ConfirmSheet: View {
         .onAppear { toTrash = false; chosen = false }   // the usual choice, every time
     }
     static func hint(_ trashing: Bool, _ work: Bool, _ onlySafe: Bool) -> String {
-        if trashing && work { return "What won't come back goes to the Trash, and one click puts it all back afterwards." }
+        if trashing && work { return "What can't be rebuilt goes to the Trash, and one click puts it all back afterwards." }
         if trashing { return "Everything goes to the Trash, and one click puts it all back afterwards." }
         let rest: String = "Everything is deleted permanently and can't be restored."
         return onlySafe ? "These are caches and leftovers that rebuild. " + rest : rest
@@ -4447,7 +4454,7 @@ struct ConfirmSheet: View {
     static func heading(_ part: Int, _ trashing: Bool, _ work: Bool) -> String {
         switch part {
         case 0: return work ? "Comes back · deleted" : "Comes back"
-        case 1: return "Won't come back · " + (trashing ? "to the Trash" : "deleted for good")
+        case 1: return "Can't be rebuilt · " + (trashing ? "to the Trash" : "deleted for good")
         default: return "Can't be undone · deleted for good"
         }
     }
@@ -4799,7 +4806,8 @@ struct ProgressSheet: View {
             : state.cleanStopped ? "Stopped  ·  nothing else will be cleaned"
             : !beat ? "Finishing"
             : !state.binSaid.isEmpty ? "Done  ·  " + state.binSaid
-            : binOnly ? "Done  ·  moved to the Trash" : "Done  ·  everything you ticked is cleaned"
+            : binOnly ? "Done  ·  moved to the Trash"
+            : state.skipped > 0 ? "Done  ·  cleaned, except \(state.skipped) file" + (state.skipped == 1 ? "" : "s") + " in use or too new" : "Done  ·  everything you ticked is cleaned"
         let showDetails = details
         let before = state.freeBefore, after = state.freeAfter, diskTotal = state.diskTotal, disk = state.diskName
         ZStack(alignment: .topLeading) {
@@ -4852,7 +4860,10 @@ struct ProgressSheet: View {
         let secs = max(1, Int(ceil(state.cleanSeconds)))   // never 0:00
         let time = String(format: "%ld:%02ld", secs / 60, secs % 60)
         let kept = state.skipped
-        let files = "\(state.cleanedFiles) file" + (state.cleanedFiles == 1 ? "" : "s") + (kept > 0 ? "  ·  \(kept) kept (in use or too new)" : "")
+        // a program that still holds a deleted file keeps its space until it closes
+        let rose: Int64 = max(0, state.freeAfter - state.freeBefore)
+        let lags: Bool = !binOnly && state.binSaid.isEmpty && state.freeAfter > 0 && total > rose + total / 5 + 209_715_200
+        let files = "\(state.cleanedFiles) file" + (state.cleanedFiles == 1 ? "" : "s") + (lags ? "  ·  some space returns when open apps close" : kept > 0 ? "  ·  \(kept) kept (in use or too new)" : "")
         let mono = Theme.mono(12.5)
         let undone: Bool = !state.binSaid.isEmpty
         let inTrash: String = !undone ? "  Trash" : state.binBack ? "  back" : ""

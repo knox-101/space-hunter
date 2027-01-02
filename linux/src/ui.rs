@@ -1075,7 +1075,11 @@ fn refresh_top(u: &Rc<Ui>) {
     let can_clean = st.pending == 0 && st.cats.iter().any(|c| c.checked && (c.bytes > 0 || c.files > 0) || c.picks_go());
     u.sheen.set_visible(st.pending > 0 && !st.cleaning);
     if !st.cats.is_empty() { u.sheen_p.set(st.cats.iter().filter(|c| c.scanned).count() as f64 / st.cats.len() as f64); }
-    u.clean.set_label(&if st.cleaning { "SHOW CLEANING".to_string() } else if st.pending > 0 { "SCANNING …".to_string() } else { format!("CLEAN {}", fmt(selected)) });
+    u.clean.set_label(&if st.cleaning { "SHOW CLEANING".to_string() } else if st.pending > 0 { "SCANNING …".to_string() } else { {
+        // what's free at once and what waits in the Trash are never one figure
+        let bin: u64 = st.cats.iter().flat_map(|c| c.bin_on().into_iter().flat_map(|o| o.values().map(|x| x.1))).sum();
+        if bin < 1 << 20 || selected.saturating_sub(bin) < 1 << 20 { format!("CLEAN {}", fmt(selected)) } else { format!("CLEAN {} + TRASH {}", fmt(selected - bin), fmt(bin)) }
+    } });
     u.clean.set_sensitive(st.cleaning || can_clean);
     // the rail redraws from the state; the marker sits under the open section unless it's sliding there
     if !u.sliding.get() { u.mark.set(ORDER.iter().position(|l| *l == st.tier).unwrap_or(0) as f64); }
@@ -1331,7 +1335,7 @@ fn pick_chip(c: &Cat) -> String {
 fn elsewhere(u: &Ui, c: &Cat) -> String {
     if c.id != "temp" { return String::new(); }
     let b = u.st.borrow().cats.iter().find(|x| x.id == "aitemp").map(|a| a.bytes + a.held_back()).unwrap_or(0);
-    if b < 100 << 20 { String::new() } else { format!("Another {} here is AI tools\u{2019} working files: see Deep clean", fmt(b)) }
+    if b < 100 << 20 { String::new() } else { format!("Another {} here is AI tools\u{2019} working files: open Deep clean to choose", fmt(b)) }
 }
 
 // One item: a tick box, its name and what happens, its size; the rest of the row opens its panel.
@@ -1398,7 +1402,7 @@ fn row(u: &Rc<Ui>, c: &Cat, empty: bool, open: bool) -> gtk::Box {
     } else if !empty {
         let age = if c.age_choice() {
             if c.age_minutes > 0 { format!("  \u{00B7}  older than {}", engine::fmt_age(c.age_minutes)) } else { "  \u{00B7}  everything".to_string() }
-        } else if matches!(c.kind, Kind::Contents | Kind::Subfolders) { "  \u{00B7}  all of it".to_string() } else { String::new() };
+        } else if matches!(c.kind, Kind::Contents | Kind::Subfolders) && c.stay_line().is_empty() { "  \u{00B7}  all of it".to_string() } else { String::new() };
         if partial {   // the usual description, then a small chip with what you picked; the chip always fits whole
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             let short = if c.by_chat { crate::chats::pick_short(c) } else { c.short.clone() };
@@ -1887,7 +1891,7 @@ fn confirm(u: &Rc<Ui>) {
     // tools' files come back, so they're deleted; anything that could be work starts on the Trash every time
     let only_safe = sel.iter().all(|c| !c.work());
     let to_trash = Rc::new(Cell::new(work));
-    let how = label(if work { "What won't come back" } else { "How to clean" }, "confirm-how"); how.set_margin_top(14);
+    let how = label(if work { "What can't be rebuilt" } else { "How to clean" }, "confirm-how"); how.set_margin_top(14);
     v.append(&how);
     let toggles = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     let del = key("permanently delete", &[]);
@@ -1915,7 +1919,7 @@ fn confirm(u: &Rc<Ui>) {
             let trash = t.get();
             if trash { bin.add_css_class("on"); del.remove_css_class("on"); } else { del.add_css_class("on"); bin.remove_css_class("on"); }
             if let Some(h) = &work_head { h.set_text(if trash { "WON'T COME BACK \u{00B7} TO THE TRASH" } else { "WON'T COME BACK \u{00B7} DELETED FOR GOOD" }); }
-            hint.set_text(&if trash && work { "What won't come back goes to the Trash, and one click puts it all back afterwards.".to_string() }
+            hint.set_text(&if trash && work { "What can't be rebuilt goes to the Trash, and one click puts it all back afterwards.".to_string() }
                           else if trash { "Everything goes to the Trash, and one click puts it all back afterwards.".to_string() }
                           else { format!("{}Everything is deleted permanently and can't be restored.",
                                          if only_safe { "These are caches and leftovers that rebuild. " } else { "" }) });
@@ -1959,13 +1963,17 @@ fn confirm_row(name: &str, size: &str) -> gtk::Box {
 
 // Put back what the last clean put in the Trash, or empty just that: off this thread, then everything is measured again.
 // then: gets the words to show, and how much left the Trash. False: something is running already.
-fn undo(u: &Rc<Ui>, back: bool, then: impl Fn(&Rc<Ui>, String, u64) + 'static) -> bool {
+fn undo(u: &Rc<Ui>, back: bool, shown: Vec<lastclean::Entry>, then: impl Fn(&Rc<Ui>, String, u64) + 'static) -> bool {
     if u.st.borrow().cleaning || lastclean::BUSY.swap(true, Ordering::Relaxed) { return false; }
     let (tx, rx) = mpsc::channel::<(String, u64)>();
     std::thread::spawn(move || {
         let held = || lastclean::still().1.iter().map(|e| e.size).sum::<u64>();
         let had = held();
-        let say = if back { lastclean::put_back().say() } else { format!("Emptied from the Trash, {} freed. The rest of your Trash is as it was", fmt(lastclean::empty_these())) };
+        let say = if back { lastclean::put_back(&shown).say() } else {
+            let freed = lastclean::empty_these(&shown);
+            if freed > 0 { engine::history::record(freed, 0); }
+            format!("Emptied from the Trash, {} freed. The rest of your Trash is as it was", fmt(freed))
+        };
         let left = held();
         lastclean::BUSY.store(false, Ordering::Relaxed);
         let _ = tx.send((say, had.saturating_sub(left)));
@@ -2113,6 +2121,7 @@ fn draw_prog(da: &gtk::DrawingArea, cr: &gtk::cairo::Context, w: f64, h: f64, p:
                else if !beat { "Finishing".to_string() }
                else if let Some(t) = &p.undone { format!("Done  \u{00B7}  {}", t) }
                else if bin_only { "Done  \u{00B7}  moved to the Trash".to_string() }
+               else if skipped > 0 { format!("Done  \u{00B7}  cleaned, except {} file{} in use or too new", skipped, if skipped == 1 { "" } else { "s" }) }
                else { "Done  \u{00B7}  everything you ticked is cleaned".to_string() };
     // the top line sits 16 px from the display's top edge, on one baseline whether it says "DONE" or not; every left
     // edge (the line, the number, the bar, the list) is the ink of the first glyph, on pad
@@ -2358,7 +2367,9 @@ fn draw_prog(da: &gtk::DrawingArea, cr: &gtk::cairo::Context, w: f64, h: f64, p:
         y += lh;
     }
     let secs = p.secs.unwrap_or(0.0).ceil().max(1.0);
-    let kept = if skipped > 0 { format!("  \u{00B7}  {} kept (in use or too new)", skipped) } else { String::new() };
+    // a program that still holds a deleted file keeps its space until it closes
+    let (gone, rose) = (if bin_only { 0 } else { total }, p.free_after.unwrap_or(0).saturating_sub(p.free_before));
+    let kept = if p.undone.is_none() && p.free_after.is_some() && gone > rose + gone / 5 + (200 << 20) { "  \u{00B7}  some space returns when open apps close".to_string() } else if skipped > 0 { format!("  \u{00B7}  {} kept (in use or too new)", skipped) } else { String::new() };
     slip_row(cr, &mono, pad, rx, y, &format!("{} file{}{}", files, if files == 1 { "" } else { "s" }, kept), &mmss(secs));
 }
 
@@ -2513,7 +2524,8 @@ fn start_clean(u: &Rc<Ui>, sel: Vec<Cat>, to_trash: bool) {
         let (uu, binned, show_links, p, disp, home_s) = (u.clone(), binned.clone(), show_links.clone(), p.clone(), disp.clone(), home_s.clone());
         Rc::new(move |goes_back: bool| {
             let (p2, d2, h2) = (p.clone(), disp.clone(), home_s.clone());
-            let started = undo(&uu, goes_back, move |_, say, moved| {
+            let these = binned.borrow().clone();
+            let started = undo(&uu, goes_back, these, move |_, say, moved| {
                 let free = crate::disk(&h2);
                 { let mut pb = p2.borrow_mut(); pb.undone = Some(say); pb.moved = (moved, goes_back); if free.1 > 0 { pb.free_after = Some(free.0); } }
                 d2.queue_draw();

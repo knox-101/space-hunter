@@ -767,8 +767,8 @@ fn tick_runs(u: &Rc<Ui>, id: &str, keys: &[PathBuf]) {
 
 // ---- what's in the Trash, to look at only; what the last clean put there can go back, or be emptied by itself ----
 
-fn undo_here(u: &Rc<Ui>, back: bool) {
-    let started = undo(u, back, |u, say, _| { { let mut l = u.lists.look.borrow_mut(); l.said = Some(say); l.last = None; } if u.st.borrow().open.is_some() { fill_panel(u); } });
+fn undo_here(u: &Rc<Ui>, back: bool, shown: Vec<lastclean::Entry>) {
+    let started = undo(u, back, shown, |u, say, _| { { let mut l = u.lists.look.borrow_mut(); l.said = Some(say); l.last = None; } if u.st.borrow().open.is_some() { fill_panel(u); } });
     if started { u.lists.look.borrow_mut().said = Some("Working\u{2026}".into()); fill_panel(u); }
 }
 
@@ -787,10 +787,10 @@ pub fn trash(u: &Rc<Ui>, c: &Cat) {
         line.add_css_class("rowline");
         let back = link("Put it back"); back.set_margin_bottom(8);
         let only = link("Empty only this"); only.set_margin_bottom(8);
-        let uu = u.clone();
-        back.connect_clicked(move |_| later(&uu, |u| undo_here(u, true)));
+        let (uu, all) = (u.clone(), ours.clone());
+        back.connect_clicked(move |_| { let all = all.clone(); later(&uu, move |u| undo_here(u, true, all)) });
         let (uu, ours) = (u.clone(), ours.clone());
-        only.connect_clicked(move |_| { let u2 = uu.clone(); ask_only_these(uu.win.upcast_ref::<gtk::Window>(), &ours, Rc::new(move || undo_here(&u2, false))); });
+        only.connect_clicked(move |_| { let (u2, all) = (uu.clone(), ours.clone()); ask_only_these(uu.win.upcast_ref::<gtk::Window>(), &ours, Rc::new(move || undo_here(&u2, false, all.clone()))); });
         line.append(&back); line.append(&only);
         u.panel.append(&line);
     }

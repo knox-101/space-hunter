@@ -96,11 +96,11 @@ namespace SpaceHunter
 
         public class Outcome
         {
-            public int Back, Left; public long Bytes;
+            public int Back, Left; public bool Taken; public long Bytes;
             public string Say()
             {
                 string a = Back == 0 ? "Nothing could be put back" : "Put back " + Back.ToString("N0") + (Back == 1 ? " item, " : " items, ") + Engine.Fmt(Bytes);
-                return Left == 0 ? a : a + ". " + Left.ToString("N0") + (Left == 1 ? " stays" : " stay") + " in the bin: something else is in its place now";
+                return Left == 0 ? a : a + ". " + Left.ToString("N0") + (Left == 1 ? " stays" : " stay") + " in the bin: " + (Taken ? "something else is in its place now" : "Windows couldn't move " + (Left == 1 ? "it" : "them"));
             }
         }
 
@@ -123,7 +123,7 @@ namespace SpaceHunter
                     if (ok) { try { File.Delete(b.Info); } catch { } }
                 }
                 catch { }
-                if (ok) { o.Back++; o.Bytes += b.Size; } else o.Left++;
+                if (ok) { o.Back++; o.Bytes += b.Size; } else { o.Left++; string at = b.From.TrimEnd('\\'); o.Taken |= File.Exists(at) || Directory.Exists(at); }
             }
             try { SHUpdateRecycleBinIcon(); } catch { }
             if (o.Back > 0) Engine.Log("PUT BACK " + o.Back + " items (" + Engine.Fmt(o.Bytes) + ") from the Recycle Bin" + (o.Left > 0 ? "; " + o.Left + " left there" : ""));

@@ -47,6 +47,8 @@ namespace SpaceHunter
         }
         // Open in another program when it was measured, so not in any figure: said with the program's name
         public long Busy; public string BusyBy = ""; public HashSet<string> BusyPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        public List<KeyValuePair<string, long>> BusySizes = new List<KeyValuePair<string, long>>();
+        public long BusyIn(string dir) { return BusySizes.Where(b => b.Key.StartsWith(dir.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)).Sum(b => b.Value); }
         public string BusyLine() { return Busy < 1 << 20 ? "" : Engine.Fmt(Busy) + " more once you close " + (BusyBy.Length > 0 ? BusyBy : "the app using it"); }
         public bool Sessions;             // one folder for each AI chat: named by its chat, and newer ones can be ticked by hand
         public List<FrameRun> Runs = new List<FrameRun>();   // video render leftovers, once found
@@ -234,6 +236,7 @@ namespace SpaceHunter
     {
         public long Files, Bytes, Skipped, Recycled, RecycledBytes;
         public long Held;                                    // while measuring: too new for the age rule
+        public long NoRoom;   // of Skipped: the Recycle Bin couldn't take them
         public long Busy; public List<string> BusyPaths = new List<string>();   // while measuring: open in another program, so it can't be deleted now
         public long Yours, Kept; public bool Holding;        // while measuring: what stays, counted only when Holding
         public readonly long[] On = new long[Disks.Count];   // while measuring: how much of Bytes is on each disk
@@ -1446,14 +1449,14 @@ namespace SpaceHunter
             long limit = Engine.BinLimit(path);
             if (full > limit)
             {
-                cnt.Skipped++;
+                cnt.Skipped++; cnt.NoRoom++;
                 if (cnt.OnNote != null) cnt.OnNote("kept, too big for the Recycle Bin (" + Engine.Fmt(full) + "): " + path);
                 return;
             }
             if (Engine.InUse(path)) { busy.Add(new One { Path = path, Size = size, Full = full }); return; }
             if (!Fits(path, full))
             {
-                cnt.Skipped++;
+                cnt.Skipped++; cnt.NoRoom++;
                 if (cnt.OnNote != null) cnt.OnNote("kept, the Recycle Bin is full (empty it, then clean again): " + path);
                 return;
             }

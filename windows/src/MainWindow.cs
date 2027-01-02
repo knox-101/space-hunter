@@ -513,7 +513,7 @@ namespace SpaceHunter
         string Elsewhere()
         {
             var a = cats.FirstOrDefault(x => x.Id == "aitemp"); long b = a == null ? 0 : a.Bytes + a.HeldBack;
-            return b < 100L << 20 ? "" : "Another " + Engine.Fmt(b) + " here is AI tools\u2019 working files: see Deep clean";
+            return b < 100L << 20 ? "" : "Another " + Engine.Fmt(b) + " here is AI tools\u2019 working files: open Deep clean to choose";
         }
 
         float MaxScroll { get { return Math.Max(0, totalH - LH); } }
@@ -725,8 +725,9 @@ namespace SpaceHunter
                     continue;
                 }
                 string elsewhere = c.Id != "temp" ? "" : Elsewhere();
-                string sub = c.Blocked ? "A Windows system folder" : c.HeldBack > 0 && !c.Plus ? (c.OnlyHeld ? c.HeldLine() : (c.AgeMinutes > 0 ? "Older than " + Engine.FmtAge(c.AgeMinutes) : c.Short) + "  ·  open to tick " + (c.AgeMinutes > 0 ? "newer ones" : "the rest") + (c.Kept >= 1 << 20 ? "  ·  " + Engine.Fmt(c.Kept) + " unticked by you" : "")) : elsewhere.Length > 0 && !c.Plus ? elsewhere :
-                             (c.BusyLine().Length > 0 ? c.BusyLine() + "  ·  " : "") + c.Short + (c.Plus ? "  ·  with " + (c.PickBytes < 0 ? "…" : Engine.Fmt(c.PickBytes)) + " of yours" : "") + (c.StayLine().Length > 0 ? "  ·  " + c.StayLine() : "") + (c.AgeChoice ? (c.AgeMinutes > 0 ? "  ·  older than " + Engine.FmtAge(c.AgeMinutes) : "  ·  everything") : c.Kind == Kind.Contents || c.Kind == Kind.Subfolders ? "  ·  all of it" : "");
+                string open = c.BusyLine().Length > 0 ? c.BusyLine() + "  ·  " : "";   // first, so it's never cut off or left out
+                string sub = c.Blocked ? "A Windows system folder" : open + (c.HeldBack > 0 && !c.Plus ? (c.OnlyHeld ? c.HeldLine() : (c.AgeMinutes > 0 ? "Older than " + Engine.FmtAge(c.AgeMinutes) : c.Short) + "  ·  open to tick " + (c.AgeMinutes > 0 ? "newer ones" : "the rest") + (c.Kept >= 1 << 20 ? "  ·  " + Engine.Fmt(c.Kept) + " unticked by you" : "")) : elsewhere.Length > 0 && !c.Plus ? elsewhere :
+                             c.Short + (c.Plus ? "  ·  with " + (c.PickBytes < 0 ? "…" : Engine.Fmt(c.PickBytes)) + " of yours" : "") + (c.StayLine().Length > 0 ? "  ·  " + c.StayLine() : "") + (c.AgeChoice ? (c.AgeMinutes > 0 ? "  ·  older than " + Engine.FmtAge(c.AgeMinutes) : "  ·  everything") : (c.Kind == Kind.Contents || c.Kind == Kind.Subfolders) && open.Length == 0 && c.StayLine().Length == 0 ? "  ·  all of it" : ""));
                 using (var br = new SolidBrush(Theme.Soft)) g.DrawString(sub, fLine, br, new RectangleF(x, top + 30, tw, 18), nowrap);
             }
             var th = Thumb();
@@ -1524,7 +1525,7 @@ namespace SpaceHunter
             disp.ScanDone = cats.Count(c => c.Scanned); disp.ScanTotal = cats.Count;
             disp.SetScanning(busy); PutDisks(busy);
             disp.Invalidate(); tiers.Invalidate(); list.Invalidate();
-            cleanKey.Text = cleaning ? "show cleaning" : busy ? "scanning …" : "clean " + Engine.Fmt(disp.Selected);   // the key you're waiting for says why
+            cleanKey.Text = cleaning ? "show cleaning" : busy ? "scanning …" : CleanWords(disp.Selected, cats.Sum(c => c.On.Select((z, i) => c.BinOn(i)).Sum()));   // the key you're waiting for says why
             cleanKey.Busy = busy && !cleaning; if (cats.Count > 0) cleanKey.Progress = cats.Count(c => c.Scanned) / (float)cats.Count;
             cleanKey.Enabled = cleaning || !busy && cats.Any(c => c.Checked && (c.Blocked || c.Scanned && (c.Bytes > 0 || c.Files > 0)) || c.PicksGo);
             resetKey.Enabled = !cleaning;   // ticks and ages stay as they were until the clean is done
@@ -1659,7 +1660,7 @@ namespace SpaceHunter
                     if (c.ByChat) cnt.Yours = 0;   // the names of chats that stay aren't yours to choose
                     lock (qLock) { if (c.ScanGen != gen) continue; }   // your picks changed while they were measured
                     c.Files = cnt.Files; c.Bytes = cnt.Bytes; c.PickFiles = pf; c.PickBytes = pb; c.On = cnt.On; c.PickOn = pon; c.Yours = cnt.Yours; c.Kept = cnt.Kept; c.Held = cnt.Held;
-                    c.BusyBy = cnt.Busy >= 1 << 20 ? OpenFiles.Who(cnt.BusyPaths) : ""; c.BusyPaths = new HashSet<string>(cnt.BusyPaths, StringComparer.OrdinalIgnoreCase); c.Busy = cnt.Busy;
+                    c.BusyBy = cnt.Busy >= 1 << 20 ? OpenFiles.Who(cnt.BusyPaths) : ""; c.BusyPaths = new HashSet<string>(cnt.BusyPaths, StringComparer.OrdinalIgnoreCase); c.Busy = cnt.Busy; c.BusySizes = cnt.BusyPaths.Distinct(StringComparer.OrdinalIgnoreCase).Select(p => { long n = 0; try { n = new FileInfo(p).Length; } catch { } return new KeyValuePair<string, long>(p, n); }).ToList();
                     if (TestDisks > 1 && c.Kind == Kind.RecycleBin) { int w = Disks.At(Engine.W); var o = new long[Disks.Count]; o[w + 1] = c.On[w]; c.On = o; }
                     c.Scanned = true;
                     Ui((Action)(() => { drawer.Panel.RefreshStats(c); Refresh_(); }));
@@ -1715,6 +1716,8 @@ namespace SpaceHunter
             if (c.PicksGo) { var s = c.Snapshot(); s.Checked = false; s.Bytes = c.PickBytes; s.Files = c.PickFiles; s.Name = c.ByChat ? Chats.PickName(c) : c.Name + " (your picks)"; yield return s; }
         }
 
+        // what's free at once and what waits in the bin are never one figure
+        static string CleanWords(long all, long bin) { return bin < 1 << 20 || all - bin < 1 << 20 ? "clean " + Engine.Fmt(all) : "clean " + Engine.Fmt(all - bin) + " + bin " + Engine.Fmt(bin); }
         bool BinBusy() { if (LastClean.Busy) status.Text = "Still working on your last clean's files. Try again in a moment."; return LastClean.Busy; }
         void Clean()
         {
@@ -2296,6 +2299,7 @@ namespace SpaceHunter
                 bool aged = cat != null && cat.AgeChoice && cat.AgeMinutes > 0 && cat.Kind == Kind.Contents;
                 bool some = r.Dir && !(Whole && Mine(r)) && aged && r.Timed && r.OldSize < r.Size && r.OldSize > 0 && !kept;   // part of it is new
                 long shown = some && Whole ? r.OldSize : r.Size;   // what this row would free
+                long open = r.Dir && cat != null ? cat.BusyIn(r.Path) : 0; shown = Math.Max(0, shown - open);
                 string size = r.Size < 0 ? "..." : r.Denied ? "unknown" : r.Size == 0 ? "empty" : r.Size < 1024 ? "under 1 KB" : Engine.Fmt(shown); var sm = g.MeasureString(size, fSize);
                 // its name in plain words when it has one, then what it is or holds, and when it last changed
                 string known = null, title = r.Title, about = r.Dir ? (r.Where != null ? r.Where + (r.Holds != null ? "  \u00b7  " + r.Holds : "") : r.Holds) : null;
@@ -2305,7 +2309,7 @@ namespace SpaceHunter
                     g.DrawString(title ?? r.Name, fName, b, new RectangleF(tx, y + 5, w - tx - sm.Width - (r.Dir ? 26 : 10), 20), nowrap);
                 var last = r.Dir ? r.Newest : r.Modified;
                 string when = last == DateTime.MinValue ? null : "changed " + FolderSummary.Ago(last);
-                string flag = InUse(r) ? "in use, stays" : cat != null && cat.BusyPaths.Contains(r.Path) ? "open in " + (cat.BusyBy.Length > 0 ? cat.BusyBy : "another app") + ", stays" : kept && r.Group != 2 ? "unticked by you" : newer && (r.Group == 0 || r.Depth > 0) ? "Newer than " + Engine.FmtAge(cat.AgeMinutes) : tooNew && (r.Group == 0 || r.Depth > 0) ? (Own(r) ? "may be yours, stays" : "too new, stays") : Whole && !on && r.Group == 0 && Mine(r) ? "may be yours, stays" : null;
+                string flag = InUse(r) ? "in use, stays" : open >= 1 << 20 ? Engine.Fmt(open) + " more open in " + (cat.BusyBy.Length > 0 ? cat.BusyBy : "another app") + ", stays" : cat != null && cat.BusyPaths.Contains(r.Path) ? "open in " + (cat.BusyBy.Length > 0 ? cat.BusyBy : "another app") + ", stays" : kept && r.Group != 2 ? "unticked by you" : newer && (r.Group == 0 || r.Depth > 0) ? "Newer than " + Engine.FmtAge(cat.AgeMinutes) : tooNew && (r.Group == 0 || r.Depth > 0) ? (Own(r) ? "may be yours, stays" : "too new, stays") : Whole && !on && r.Group == 0 && Mine(r) ? "may be yours, stays" : null;
                 string part = some ? (Whole ? "of " + Engine.Fmt(r.Size) + ", newer files stay" : "includes newer files") : null;
                 string sub = string.Join("  \u00b7  ", new[] { flag, about, part, when }.Where(q => !string.IsNullOrEmpty(q)));
                 if (r.Opened && r.Kids == null) sub = "looking inside\u2026";

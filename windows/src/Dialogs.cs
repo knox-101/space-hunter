@@ -25,7 +25,7 @@ namespace SpaceHunter
         // One line of the list: a section heading, or an item (or a "+ N more" line) with its size.
         class Line { public string Text, Size; public Level Level; public bool Head; public int Part; }
         CanvasPanel lst; bool work;   // something in it doesn't come back
-        string Heading(int part) { return part == 0 ? "Comes back \u00B7 deleted" : part == 1 ? "Won't come back \u00B7 " + (Recycle ? "to the Recycle Bin" : "deleted for good") : "Can't be undone \u00B7 deleted for good"; }
+        string Heading(int part) { return part == 0 ? "Comes back \u00B7 deleted" : part == 1 ? "Can't be rebuilt \u00B7 " + (Recycle ? "to the Recycle Bin" : "deleted for good") : "Can't be undone \u00B7 deleted for good"; }
 
         public ConfirmForm(List<Category> sel)
         {
@@ -33,7 +33,7 @@ namespace SpaceHunter
             var lines = new List<Line>();
             // what comes back, what doesn't, and what can't be undone: the same split as in the side panel
             work = sel.Any(c => c.Work && !c.CantBin); onlySafe = sel.All(c => !c.Work);
-            toBin = sel.Where(c => !c.CantBin && (!work || c.Work)).Sum(c => c.Bytes); unknown = sel.Any(c => c.Blocked);   // what the Recycle Bin choice is about
+            toBin = sel.Where(c => !c.CantBin && (!work || c.Work)).Sum(c => c.Bytes); binOn = Enumerable.Range(0, 26).Select(i => sel.Where(c => !c.CantBin && (!work || c.Work)).Sum(c => c.CleanOn(i))).ToArray(); unknown = sel.Any(c => c.Blocked);   // what the Recycle Bin choice is about
             // what won't come back is named in full, as far as the screen is tall enough
             int fits = (int)(Screen.PrimaryScreen.WorkingArea.Height / Theme.S - 306 - 3 * HeadH - 40) / RowH, tools = Math.Min(MaxPerGroup + 1, sel.Count(c => !c.Work)), never = sel.Count(c => c.Work && c.CantBin), works = sel.Count(c => c.Work && !c.CantBin);
             int toolRows = works > fits - tools - never ? 1 : MaxPerGroup; if (toolRows == 1) tools = Math.Min(tools, 3);   // when it's tight, the caches share a line, not your work
@@ -79,7 +79,7 @@ namespace SpaceHunter
                     y += RowH;
                 }
             };
-            how = new Label { Text = work ? "What won't come back" : "How to clean", Font = Theme.Semi(10f), ForeColor = Theme.Muted, AutoSize = true, Location = new Point(Theme.D(28 - 6.8f), Theme.D(106 + listH)), UseMnemonic = false };
+            how = new Label { Text = work ? "What can't be rebuilt" : "How to clean", Font = Theme.Semi(10f), ForeColor = Theme.Muted, AutoSize = true, Location = new Point(Theme.D(28 - 6.8f), Theme.D(106 + listH)), UseMnemonic = false };
             delKey.Location = Theme.P(26, 130 + listH); binKey.Location = new Point(delKey.Right + Theme.D(4), delKey.Top);
             hint = new Label { Font = Theme.Sans(9.5f), ForeColor = Theme.Muted, Location = new Point(Theme.D(28 - 5.2f), Theme.D(174 + listH)), AutoSize = true, MaximumSize = Theme.D(508, 0), UseMnemonic = false };
             delKey.Click += (s, e) => { Recycle = false; ShowHow(); };
@@ -107,6 +107,21 @@ namespace SpaceHunter
             using (var p = new Pen(Theme.Line)) g.DrawLine(p, 14, y + 31, W, y + 31);
         }
 
+        // Windows' bin only holds so much; what it can't take is kept, so say that before, not after
+        long[] binOn; string full;
+        string NoRoom()
+        {
+            if (full != null) return full.Length == 0 ? null : full;
+            full = "";
+            for (int i = 0; i < 26; i++)
+            {
+                if (binOn[i] < 1 << 20) continue;
+                string root = (char)('A' + i) + ":\\"; long room = Math.Max(0, Engine.BinLimit(root) - Engine.BinHolds(root));
+                if (binOn[i] > room) { full = "Your Recycle Bin only has room for about " + Engine.Fmt(room) + " more. What doesn't fit is kept: empty the bin, then clean again."; break; }
+            }
+            return NoRoom();
+        }
+
         void ShowHow()
         {
             delKey.Toggled = !Recycle; binKey.Toggled = Recycle;
@@ -124,9 +139,9 @@ namespace SpaceHunter
                 hint.Text = (onlySafe ? "These are caches and leftovers that rebuild. " : "") +
                             "Everything is deleted permanently and can't be restored.";
             else if (work)
-                hint.Text = "What won't come back goes to the Recycle Bin, and one click puts it all back afterwards. Anything too big for the bin is kept.";
+                hint.Text = NoRoom() ?? "What can't be rebuilt goes to the Recycle Bin, and one click puts it all back afterwards. Anything too big for the bin is kept.";
             else
-                hint.Text = "Everything goes to the Recycle Bin, and one click puts it all back afterwards. A file too big for the bin is kept, not deleted.";
+                hint.Text = NoRoom() ?? "Everything goes to the Recycle Bin, and one click puts it all back afterwards. A file too big for the bin is kept, not deleted.";
         }
     }
 
@@ -272,6 +287,7 @@ namespace SpaceHunter
                          : !beat ? "Finishing"
                          : undone != null ? "Done  ·  " + undone
                          : binOnly ? "Done  ·  moved to the Recycle Bin"
+                         : cnt.Skipped > 0 ? "Done  ·  cleaned, except " + cnt.Skipped.ToString("N0") + (cnt.Skipped == 1 ? " file" : " files") + (cnt.NoRoom == 0 ? " in use or too new" : cnt.NoRoom == cnt.Skipped ? " the bin has no room for" : " (no room in the bin, or in use)")
                          : "Done  ·  everything you ticked is cleaned";
             // the header sits a little lower, so it doesn't crowd the display's top edge
             const float hy = 8;
@@ -422,7 +438,7 @@ namespace SpaceHunter
                 if (binOnly && undone == null) line("Empty the Recycle Bin to get this space back", "", mut, fList);
                 long kept = cnt.Skipped; var open = sel.Where(c => c.Busy >= 1 << 20).OrderByDescending(c => c.Busy).ToList();
                 string busy = open.Count == 0 ? "" : Engine.Fmt(open.Sum(c => c.Busy)) + " more once you close " + (open.Count == 1 && open[0].BusyBy.Length > 0 ? open[0].BusyBy : open.Count > 1 && open[0].BusyBy.Length > 0 ? open[0].BusyBy + " and others" : "the app using it");
-                line(cnt.Files.ToString("N0") + (cnt.Files == 1 ? " file" : " files") + (busy.Length > 0 ? "  ·  " + busy : kept > 0 ? "  ·  " + kept.ToString("N0") + " kept (in use or too new)" : ""), TimeSpan.FromSeconds(Math.Max(1, Math.Ceiling(clock.Elapsed.TotalSeconds))).ToString(@"m\:ss"), mut, fList);
+                line(cnt.Files.ToString("N0") + (cnt.Files == 1 ? " file" : " files") + (busy.Length > 0 ? "  ·  " + busy : kept > 0 ? "  ·  " + kept.ToString("N0") + (cnt.NoRoom == 0 ? " kept (in use or too new)" : cnt.NoRoom == kept ? " kept (no room in the bin)" : " kept (no room in the bin, or in use)") : ""), TimeSpan.FromSeconds(Math.Max(1, Math.Ceiling(clock.Elapsed.TotalSeconds))).ToString(@"m\:ss"), mut, fList);
             }
         }
 
