@@ -19,7 +19,7 @@ namespace SpaceHunter
         public bool Recycle;   // false = delete permanently
         readonly Key delKey = new Key("permanently delete"), binKey = new Key("recycle bin");
         readonly Label hint;
-        Key ok, cancel; long total, safeBytes, otherBytes; bool onlySafe; Label how;
+        Key ok, cancel; long total, toBin; bool onlySafe, unknown; Label how, head, split;
         const int RowH = 32, HeadH = 26, MaxPerGroup = 4;
 
         // One line of the list: a section heading, or an item (or a "+ N more" line) with its size.
@@ -30,26 +30,29 @@ namespace SpaceHunter
         public ConfirmForm(List<Category> sel)
         {
             total = sel.Sum(c => c.Bytes);
-            safeBytes = sel.Where(c => c.Safe).Sum(c => c.Bytes); otherBytes = total - safeBytes;
-            onlySafe = sel.All(c => c.Safe);
             var lines = new List<Line>();
             // what comes back, what doesn't, and what can't be undone: the same split as in the side panel
             work = sel.Any(c => c.Work && !c.CantBin); onlySafe = sel.All(c => !c.Work);
+            toBin = sel.Where(c => !c.CantBin && (!work || c.Work)).Sum(c => c.Bytes); unknown = sel.Any(c => c.Blocked);   // what the Recycle Bin choice is about
+            // what won't come back is named in full, as far as the screen is tall enough
+            int fits = (int)(Screen.PrimaryScreen.WorkingArea.Height / Theme.S - 306 - 3 * HeadH - 40) / RowH, tools = Math.Min(MaxPerGroup + 1, sel.Count(c => !c.Work)), never = sel.Count(c => c.Work && c.CantBin), works = sel.Count(c => c.Work && !c.CantBin);
+            int toolRows = works > fits - tools - never ? 1 : MaxPerGroup; if (toolRows == 1) tools = Math.Min(tools, 3);   // when it's tight, the caches share a line, not your work
+            int workRows = Math.Max(MaxPerGroup, fits - tools - never - 1);
             for (int part = 0; part < 3; part++)
             {
                 var items = sel.Where(c => (c.Work ? c.CantBin ? 2 : 1 : 0) == part).OrderByDescending(c => c.Bytes).ToList();
                 if (items.Count == 0) continue;
                 lines.Add(new Line { Head = true, Part = part });
                 // every section names its items, so you see the real list before anything goes
-                var shown = items.Where(c => !c.Blocked).Take(MaxPerGroup).ToList();
+                var shown = items.Where(c => !c.Blocked).Take(part == 1 ? workRows : part == 0 ? toolRows : MaxPerGroup).ToList();
                 foreach (var c in shown) lines.Add(new Line { Level = c.Level, Text = c.Name, Size = Engine.Fmt(c.Bytes) });
                 var rest = items.Where(c => !c.Blocked && !shown.Contains(c)).ToList();
-                if (rest.Count > 0) lines.Add(new Line { Level = rest[0].Level, Text = "+ " + rest.Count + " more", Size = Engine.Fmt(rest.Sum(c => c.Bytes)) });
+                if (rest.Count > 0) lines.Add(new Line { Level = rest[0].Level, Text = part == 1 ? "+ " + string.Join(", ", rest.Select(c => c.Name)) : "+ " + rest.Count + " more", Size = Engine.Fmt(rest.Sum(c => c.Bytes)) });
                 var blocked = items.Where(c => c.Blocked).ToList();   // only when the app runs without admin rights
                 if (blocked.Count > 0) lines.Add(new Line { Level = blocked[0].Level, Text = "+ " + blocked.Count + " Windows folder" + (blocked.Count == 1 ? "" : "s") + " (" + string.Join(", ", blocked.Select(c => c.Name)) + ")", Size = "size after cleaning" });
             }
             int listH = lines.Sum(l => l.Head ? HeadH : RowH);
-            Theme.Window(this, "Space Hunter", 560, 282 + listH);
+            Theme.Window(this, "Space Hunter", 560, 306 + listH);
             FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false; ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent;
             // tools' files come back, so they're deleted; anything that could be work starts on the Recycle Bin
@@ -57,8 +60,9 @@ namespace SpaceHunter
 
             // one left line: the title, "How to clean" and the hint start their letters on the keys' and risk marks' edge
             // (each x takes off the label's own space before its first letter, measured at this font size)
-            var h = new Label { Text = "Clean " + Engine.Fmt(total) + "?", Font = Theme.Bold(17f), ForeColor = Theme.Ink, AutoSize = true, Location = new Point(Theme.D(26 - 6.8f), Theme.D(22)), UseMnemonic = false };
-            lst = new CanvasPanel { Location = Theme.P(26, 70), Size = Theme.D(508, listH) };
+            var h = head = new Label { Font = Theme.Bold(17f), ForeColor = Theme.Ink, AutoSize = true, Location = new Point(Theme.D(26 - 6.8f), Theme.D(22)), UseMnemonic = false };
+            split = new Label { Font = Theme.Semi(10.5f), ForeColor = Theme.Muted, AutoSize = true, Location = new Point(Theme.D(28 - 6.8f), Theme.D(56)), UseMnemonic = false };
+            lst = new CanvasPanel { Location = Theme.P(26, 94), Size = Theme.D(508, listH) };
             Font fn = Theme.CSemi(10.5f), fh = Theme.CBold(9.5f);
             lst.Draw += (s, e) =>
             {
@@ -75,16 +79,16 @@ namespace SpaceHunter
                     y += RowH;
                 }
             };
-            how = new Label { Text = work ? "What won't come back" : "How to clean", Font = Theme.Semi(10f), ForeColor = Theme.Muted, AutoSize = true, Location = new Point(Theme.D(28 - 6.8f), Theme.D(82 + listH)), UseMnemonic = false };
-            delKey.Location = Theme.P(26, 106 + listH); binKey.Location = new Point(delKey.Right + Theme.D(4), delKey.Top);
-            hint = new Label { Font = Theme.Sans(9.5f), ForeColor = Theme.Muted, Location = new Point(Theme.D(28 - 5.2f), Theme.D(150 + listH)), AutoSize = true, MaximumSize = Theme.D(508, 0), UseMnemonic = false };
+            how = new Label { Text = work ? "What won't come back" : "How to clean", Font = Theme.Semi(10f), ForeColor = Theme.Muted, AutoSize = true, Location = new Point(Theme.D(28 - 6.8f), Theme.D(106 + listH)), UseMnemonic = false };
+            delKey.Location = Theme.P(26, 130 + listH); binKey.Location = new Point(delKey.Right + Theme.D(4), delKey.Top);
+            hint = new Label { Font = Theme.Sans(9.5f), ForeColor = Theme.Muted, Location = new Point(Theme.D(28 - 5.2f), Theme.D(174 + listH)), AutoSize = true, MaximumSize = Theme.D(508, 0), UseMnemonic = false };
             delKey.Click += (s, e) => { Recycle = false; ShowHow(); };
             binKey.Click += (s, e) => { Recycle = true; ShowHow(); };
             cancel = new Key("cancel"); ok = new Key("clean", true);
             ShowHow();
             cancel.Click += (s, e) => { DialogResult = DialogResult.Cancel; Close(); };
             ok.Click += (s, e) => { DialogResult = DialogResult.OK; Close(); };
-            Controls.AddRange(new Control[] { h, lst, how, delKey, binKey, hint, cancel, ok });
+            Controls.AddRange(new Control[] { h, split, lst, how, delKey, binKey, hint, cancel, ok });
             KeyPreview = true;
             KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) { DialogResult = DialogResult.Cancel; Close(); } };
         }
@@ -108,17 +112,21 @@ namespace SpaceHunter
             delKey.Toggled = !Recycle; binKey.Toggled = Recycle;
             delKey.Invalidate(); binKey.Invalidate();
             // the key says what will actually happen
-            ok.Text = work && Recycle ? "clean " + Engine.Fmt(total) : !Recycle ? "permanently delete " + Engine.Fmt(total) : "move " + Engine.Fmt(total) + " to recycle bin"; lst.Invalidate();
+            // two amounts when there are two: what's free right away, and what waits in the bin. Never one total for both.
+            long later = Recycle ? toBin : 0, now = total - later; string plus = unknown ? "  \u00B7  Windows folders come on top" : "";
+            head.Text = later == 0 ? (now > 0 ? "Free " + Engine.Fmt(now) + " now?" : "Clean these?") : now == 0 ? "Move " + Engine.Fmt(later) + " to the Recycle Bin?" : "Free " + Engine.Fmt(now) + " now?";
+            split.Text = (later == 0 ? (now > 0 ? "All of it is free right away" : "They take up next to nothing") : now == 0 ? "That space is free when you empty the bin" : "+ " + Engine.Fmt(later) + " more when you empty the Recycle Bin") + plus;
+            ok.Text = !Recycle ? (work || now > 0 ? "permanently delete " + Engine.Fmt(total) : "clean") : now == 0 ? "move " + Engine.Fmt(later) + " to recycle bin" : later == 0 ? "clean " + Engine.Fmt(now) : "free " + Engine.Fmt(now) + ", bin " + Engine.Fmt(later); lst.Invalidate();
             ok.FitWidth();
             ok.Location = new Point(ClientSize.Width - ok.Width - Theme.D(26), ClientSize.Height - Theme.D(58));
             cancel.Location = new Point(ok.Left - cancel.Width - Theme.D(8), ok.Top);
             if (!Recycle)
                 hint.Text = (onlySafe ? "These are caches and leftovers that rebuild. " : "") +
-                            "Everything is deleted permanently and can't be restored. The space comes back straight away.";
+                            "Everything is deleted permanently and can't be restored.";
             else if (work)
-                hint.Text = "What won't come back goes to the Recycle Bin, so you can restore it. Its space is freed when you empty the bin.";
+                hint.Text = "What won't come back goes to the Recycle Bin, and one click puts it all back afterwards. Anything too big for the bin is kept.";
             else
-                hint.Text = "Everything goes to the Recycle Bin, so you can restore it. That space comes back only when you empty the bin. A file too big for the bin is kept, not deleted.";
+                hint.Text = "Everything goes to the Recycle Bin, and one click puts it all back afterwards. A file too big for the bin is kept, not deleted.";
         }
     }
 
@@ -146,7 +154,8 @@ namespace SpaceHunter
         readonly string diskRoot = Path.GetPathRoot(Engine.W);
         long diskTotal, freeBefore, freeAfter = -1;
         bool details;   // "What was cleaned": the log back under a small display
-        LinkLabel whatLink; Panel logHolder; int baseH, fullH;
+        LinkLabel whatLink, backLink, onlyLink; Panel logHolder; string undone; List<Binned> binned = new List<Binned>();   // what this clean put in the bin and is still there
+ int baseH, fullH;
         readonly Stopwatch finishClock = new Stopwatch();
         System.Windows.Forms.Timer finishTick;
         readonly System.Windows.Forms.Timer frame = new System.Windows.Forms.Timer { Interval = 15 };
@@ -191,11 +200,15 @@ namespace SpaceHunter
             // (the label's letters sit low in its box, so it is lifted until its capitals centre on DONE's)
             whatLink.SizeChanged += (s, e) => whatLink.Location = new Point(Theme.D(18) - LinkInset, stopKey.Top + stopKey.Height / 2 - whatLink.Height / 2 - Theme.D(2.4f));
             whatLink.Location = new Point(Theme.D(18) - LinkInset, stopKey.Top + stopKey.Height / 2 - whatLink.Height / 2 - Theme.D(2.4f));
+            backLink = Quiet("Put it back"); onlyLink = Quiet("Empty only that from the bin");
+            backLink.LinkClicked += (s, e) => After(() => LastClean.PutBack().Say(), true);
+            onlyLink.LinkClicked += (s, e) => { if (Ask.OnlyThese(this, binned)) After(() => "Emptied from the bin, " + Engine.Fmt(LastClean.EmptyThese()) + " freed", false); };
+            whatLink.LocationChanged += (s, e) => PlaceLinks(); whatLink.SizeChanged += (s, e) => PlaceLinks();
             baseH = display.Height; fullH = Theme.D(462);
             try { var di = new DriveInfo(diskRoot); diskTotal = di.TotalSize; freeBefore = di.AvailableFreeSpace; } catch { }
             KeyPreview = true;
             KeyDown += (s, e) => { if (done && (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Escape)) Close(); };
-            Controls.AddRange(new Control[] { display, current, logHolder, stopKey, hideKey, logKey, whatLink });
+            Controls.AddRange(new Control[] { display, current, logHolder, stopKey, hideKey, logKey, whatLink, backLink, onlyLink });
             FormClosing += (s, e) => { if (!done) { e.Cancel = true; cnt.Cancel = true; } };
 
             cnt.OnItem = (path, len, ok) =>
@@ -210,6 +223,33 @@ namespace SpaceHunter
             Shown += (s, e) => { frameClock.Start(); frame.Start(); Start(); };
             FormClosed += (s, e) => frame.Stop();
         }
+
+        LinkLabel Quiet(string t)
+        {
+            return new LinkLabel { Text = t, AutoSize = true, Font = Theme.Semi(10f), LinkColor = Theme.Ink, ActiveLinkColor = Theme.OrangeDeep, VisitedLinkColor = Theme.Ink, LinkBehavior = LinkBehavior.AlwaysUnderline,
+                                   BackColor = Theme.Chassis, Visible = false, UseMnemonic = false };
+        }
+        void PlaceLinks()
+        {
+            if (backLink == null || onlyLink == null) return; int y = stopKey.Top + stopKey.Height / 2 - whatLink.Height / 2 - Theme.D(2.4f);
+            backLink.Location = new Point((whatLink.Visible || !cnt.Cancel ? whatLink.Right + Theme.D(14) : whatLink.Left), y); onlyLink.Location = new Point(backLink.Right + Theme.D(14), y);
+            logKey.Left = (onlyLink.Visible ? onlyLink.Right : whatLink.Right) + Theme.D(16);
+        }
+        void ShowLinks() { bool on = done && binned.Count > 0; if (on) backLink.Text = "Put the " + Engine.Fmt(binned.Sum(b => b.Size)) + " back"; backLink.Visible = onlyLink.Visible = on; PlaceLinks(); if (on && logKey.Visible && logKey.Right > stopKey.Left - Theme.D(8)) logKey.Visible = false; }
+
+        // Put back, or emptied: off this window's thread, then the display says the new truth.
+        void After(Func<string> what, bool back)
+        {
+            if (LastClean.Busy) return; LastClean.Busy = true; long had = binned.Sum(b => b.Size); binned = new List<Binned>(); ShowLinks(); undone = back ? "Putting it back\u2026" : "Emptying\u2026"; display.Invalidate();
+            var t = new Thread(() =>
+            {
+                string say; try { say = what(); } catch { say = "That didn't work. It's still in the Recycle Bin"; }
+                var left = new List<Binned>(); try { left = LastClean.Still(); } catch { }
+                LastClean.Busy = false; try { freeAfter = new DriveInfo(diskRoot).AvailableFreeSpace; } catch { }
+                try { BeginInvoke((Action)(() => { undone = say; movedOn = had - left.Sum(b => b.Size); movedBack = back; display.Invalidate(); })); } catch { }
+            }) { IsBackground = true }; t.Start();
+        }
+        long movedOn; bool movedBack;
 
         static double Ease(double t) { t = Math.Max(0, Math.Min(1, t)); return 1 - Math.Pow(1 - t, 3); }
         static int LinkInset { get { return Theme.D(3.6f); } }   // the label's own space before its first letter
@@ -230,6 +270,7 @@ namespace SpaceHunter
             string label = !done ? "Cleaning  ·  item " + (i + 1) + " of " + sel.Count + "  ·  " + sel[i].Name
                          : cnt.Cancel ? "Stopped  ·  nothing else will be cleaned"
                          : !beat ? "Finishing"
+                         : undone != null ? "Done  ·  " + undone
                          : binOnly ? "Done  ·  moved to the Recycle Bin"
                          : "Done  ·  everything you ticked is cleaned";
             // the header sits a little lower, so it doesn't crowd the display's top edge
@@ -367,7 +408,7 @@ namespace SpaceHunter
                     g.DrawString(r, f, br, rx - rm.Width, y); y += lh;
                 };
                 int show = items.Count > 5 ? 4 : items.Count;
-                foreach (var it in items.Take(show)) line(it.Name, Engine.Fmt(it.Bytes + it.Binned) + (it.Binned > 0 && it.Bytes == 0 ? "  bin" : ""), ink, fList);
+                foreach (var it in items.Take(show)) line(it.Name, Engine.Fmt(it.Bytes + it.Binned) + (it.Binned > 0 && it.Bytes == 0 ? undone == null ? "  bin" : movedBack ? "  back" : "" : ""), ink, fList);
                 if (items.Count > show) line("+ " + (items.Count - show) + " more", Engine.Fmt(items.Skip(show).Sum(x => x.Bytes + x.Binned)), mut, fList);
                 if (items.Count == 0) line("Nothing needed cleaning", "", mut, fList);
                 // the total sits at the bottom of the display, like the total on a slip
@@ -376,8 +417,9 @@ namespace SpaceHunter
                 using (var pen = new Pen(Color.FromArgb(a, Theme.DisplayTrack)) { DashStyle = System.Drawing.Drawing2D.DashStyle.Dot }) g.DrawLine(pen, pad, y - 3, rx, y - 3);
                 y += 4;
                 line(binOnly ? "MOVED TO THE RECYCLE BIN" : "FREED", Engine.Fmt(total), org, fListB);
-                if (cnt.RecycledBytes > 0 && !binOnly) line("+ moved to the Recycle Bin (empty it to get this back)", Engine.Fmt(cnt.RecycledBytes), mut, fList);
-                if (binOnly) line("Empty the Recycle Bin to get this space back", "", mut, fList);
+                if (undone != null) line(movedBack ? "Put back where it was" : "Emptied from the bin", movedOn > 0 ? Engine.Fmt(movedOn) : "", mut, fList);
+                else if (cnt.RecycledBytes > 0 && !binOnly) line("+ waiting in the Recycle Bin", Engine.Fmt(cnt.RecycledBytes), mut, fList);
+                if (binOnly && undone == null) line("Empty the Recycle Bin to get this space back", "", mut, fList);
                 long kept = cnt.Skipped;
                 line(cnt.Files.ToString("N0") + (cnt.Files == 1 ? " file" : " files") + (kept > 0 ? "  ·  " + kept.ToString("N0") + " kept (in use or too new)" : ""), TimeSpan.FromSeconds(Math.Max(1, Math.Ceiling(clock.Elapsed.TotalSeconds))).ToString(@"m\:ss"), mut, fList);
             }
@@ -388,6 +430,7 @@ namespace SpaceHunter
             clock.Start(); tick.Start();
             var t = new Thread(() =>
             {
+                LastClean.Begin();
                 var summary = new List<string>();
                 for (int i = 0; i < sel.Count && !cnt.Cancel; i++)
                 {
@@ -396,6 +439,7 @@ namespace SpaceHunter
                     long b0 = cnt.Bytes, r0 = cnt.RecycledBytes, f0 = cnt.Files, s0 = cnt.Skipped;
                     try { Engine.Process(sel[i], true, cnt); }
                     catch (Exception ex) { if (cnt.OnNote != null) cnt.OnNote(sel[i].Name + ": stopped early (" + ex.Message + ")"); }   // the rest still runs
+                    if (cnt.RecycledBytes > r0) LastClean.Collect();
                     summary.Add(sel[i].Name + ": freed " + Engine.Fmt(cnt.Bytes - b0) + (cnt.RecycledBytes > r0 ? " + " + Engine.Fmt(cnt.RecycledBytes - r0) + " to Recycle Bin" : "") +
                                 ", " + (cnt.Files - f0).ToString("N0") + " files, skipped " + (cnt.Skipped - s0).ToString("N0"));
                     long fb = cnt.Bytes - b0, rb = cnt.RecycledBytes - r0, sk = cnt.Skipped - s0;
@@ -420,6 +464,7 @@ namespace SpaceHunter
                            cnt.Skipped.ToString("N0") + " (in use, recent or too big for the bin). " + string.Join(" | ", summary));
                 foreach (var line in summary) feed.Enqueue("— " + line);
                 try { freeAfter = new DriveInfo(diskRoot).AvailableFreeSpace; } catch { }
+                if (LastClean.Noted) try { binned = LastClean.Still(); } catch { }
                 done = true;
             });
             t.IsBackground = true; t.Start();
@@ -446,7 +491,7 @@ namespace SpaceHunter
             else { Grow(1); logKey.Visible = false; }
             whatLink.Text = on ? (cnt.Cancel ? "What was cleaned" : "Back to the summary") : "What was cleaned";
             if (cnt.Cancel) whatLink.Visible = false;
-            logKey.Left = whatLink.Right + Theme.D(16);
+            ShowLinks();
             display.Invalidate();
         }
 
@@ -509,8 +554,8 @@ namespace SpaceHunter
                 stopKey.Left = ClientSize.Width - stopKey.Width - Theme.D(18); logKey.Visible = true;
                 hideKey.Visible = false; logKey.Visible = false;
                 whatLink.Visible = !SystemInformation.UIEffectsEnabled; logKey.Left = whatLink.Right + Theme.D(16); logKey.Top = stopKey.Top;
-                if (cnt.Cancel) { whatLink.Visible = false; ShowDetails(true); }   // stopped: the log stays, so you can see where it stopped
-                else if (!SystemInformation.UIEffectsEnabled) { finishClock.Reset(); Grow(1); }   // reduce effects: straight to the result
+                if (cnt.Cancel) { whatLink.Visible = false; ShowDetails(true); ShowLinks(); }   // stopped: the log stays, so you can see where it stopped
+                else if (!SystemInformation.UIEffectsEnabled) { finishClock.Reset(); Grow(1); ShowLinks(); }   // reduce effects: straight to the result
                 else
                 {
                     SetStop("finishing", false); Text = "Space Hunter  ·  cleaning";
@@ -520,7 +565,7 @@ namespace SpaceHunter
                     {
                         double ms = finishClock.ElapsedMilliseconds;
                         if (!details) Grow(Ease(ms / GrowMs));
-                        if (ms >= ListAt && !whatLink.Visible) whatLink.Visible = true;
+                        if (ms >= ListAt && !whatLink.Visible) { whatLink.Visible = true; ShowLinks(); }
                         if (ms >= DoneAt && !stopKey.Enabled) { SetStop("done", true); Text = "Space Hunter  ·  done"; }   // the way to the full log, once the summary is up
                         display.Invalidate();
                         if (ms >= FinishMs) { finishTick.Stop(); finishClock.Stop(); display.Invalidate(); }
@@ -552,10 +597,20 @@ namespace SpaceHunter
 
 namespace SpaceHunter
 {
-    // A short styled message with one key (used when something stops the app from running safely).
+    static class Ask
+    {
+        public static bool OnlyThese(Form owner, List<Binned> these)
+        {
+            if (these == null || these.Count == 0) return false; var big = these.OrderByDescending(b => b.Size).Take(3).Select(b => Path.GetFileName(b.From.TrimEnd('\\'))).ToList();
+            using (var f = new NoticeForm("Delete " + Engine.Fmt(these.Sum(b => b.Size)) + " for good?", "What your last clean put in the Recycle Bin: " + string.Join(", ", big) + (these.Count > big.Count ? " and " + (these.Count - big.Count).ToString("N0") + " more" : "") + ".\n\nIt can't be put back after this. Everything else in your bin stays.", "permanently delete"))
+            { f.StartPosition = FormStartPosition.CenterParent; f.ShowInTaskbar = false; return f.ShowDialog(owner) == DialogResult.OK; }
+        }
+    }
+
+    // A short styled message with one key (used when something stops the app from running safely), or a question with two.
     class NoticeForm : Form
     {
-        public NoticeForm(string head, string body)
+        public NoticeForm(string head, string body, string doIt = null)
         {
             Theme.Window(this, "Space Hunter", 560, 260);
             FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = MinimizeBox = false; StartPosition = FormStartPosition.CenterScreen;
@@ -565,6 +620,10 @@ namespace SpaceHunter
             ok.Location = new Point(ClientSize.Width - ok.Width - Theme.D(26), ClientSize.Height - Theme.D(58));
             ok.Click += (s, e) => Close();
             Controls.AddRange(new Control[] { h, b, ok });
+            if (doIt == null) return;
+            var yes = new Key(doIt); ok.Text = "keep it"; ok.FitWidth(); ok.Left = ClientSize.Width - ok.Width - Theme.D(26);   // the safe answer is the orange one
+            yes.Location = new Point(ok.Left - yes.Width - Theme.D(8), ok.Top); yes.Click += (s, e) => { DialogResult = DialogResult.OK; Close(); }; Controls.Add(yes);
+            KeyPreview = true; KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) Close(); };
         }
     }
 }

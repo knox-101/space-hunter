@@ -35,7 +35,7 @@ namespace SpaceHunter
                 c.DefaultAgeMinutes = c.AgeMinutes = ParseAge(Str(d, "age") ?? "0");
                 c.LastAge = c.AgeMinutes > 0 ? c.AgeMinutes : 14 * Engine.Day;
                 c.Checked = c.Level == Level.Safe;   // only Safe items start ticked
-                c.AdminOnly = Bool(d, "admin");
+                c.AdminOnly = Bool(d, "admin"); c.Linked = Bool(d, "linked");
                 c.TopLevelOnly = Bool(d, "topLevelOnly");
                 c.ExcludeDirs = Strs(d, "exclude").ToArray();
                 var ext = Strs(d, "extensions").ToList();
@@ -45,7 +45,7 @@ namespace SpaceHunter
                         if (!c.Roots.Contains(e, StringComparer.OrdinalIgnoreCase)) c.Roots.Add(e);
                 c.Note = Str(d, "note") ?? ""; c.Short = Str(d, "short") ?? "";
                 c.What = Str(d, "what") ?? ""; c.Deletes = Str(d, "deletes") ?? "";
-                c.KeepIf = Str(d, "keep"); c.Plain = Str(d, "plain"); c.ByChat = Str(d, "view") == "chats"; c.Used = Str(d, "used"); c.ComesBack = Bool(d, "comesBack"); c.KeepInside = Strs(d, "keepInside").ToArray();
+                c.KeepIf = Str(d, "keep"); c.Plain = Str(d, "plain"); c.ByChat = Str(d, "view") == "chats"; c.Sessions = Str(d, "view") == "sessions"; c.Used = Str(d, "used"); c.ComesBack = Bool(d, "comesBack"); if (Str(d, "keepLike") != null) c.KeepLike = new System.Text.RegularExpressions.Regex(Str(d, "keepLike"), System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled); c.KeepInside = Strs(d, "keepInside").ToArray(); c.BackWith = Strs(d, "backWith").ToArray();
                 foreach (var t in Strs(d, "leftovers")) c.Leftovers.Add(new KeyValuePair<bool, System.Text.RegularExpressions.Regex>(t.EndsWith("/"), Like(t.TrimEnd('/'))));   // "*.tmp" a loose file, "npm-#-*/" a folder
                 foreach (var t in Strs(d, "titles"))   // plain names for files whose own names say nothing: "pattern|title", first match wins; # is a number, ? one letter or digit
                 { var k = Environment.ExpandEnvironmentVariables(t).Split('|'); c.Titles.Add(new KeyValuePair<System.Text.RegularExpressions.Regex, string>(Like(k[0]), k[1])); }
@@ -53,16 +53,30 @@ namespace SpaceHunter
                 c.SafeText = Str(d, "safe") ?? ""; c.After = Str(d, "after") ?? "";
                 list.Add(c);
             }
+            // "elsewhere": another item's id. What that item offers inside this one's folders is left to it, never counted twice
+            foreach (Dictionary<string, object> d in (IEnumerable)root["items"])
+            {
+                string other = Str(d, "elsewhere"); if (other == null) continue;
+                var o = ((IEnumerable)root["items"]).Cast<Dictionary<string, object>>().FirstOrDefault(x => Str(x, "id") == other);
+                if (o != null) list.First(x => x.Id == Str(d, "id")).ElsewherePaths = Strs(o, "paths").ToArray();
+            }
             return list;
         }
 
         // * is anything, # a number, ? one letter or digit; capitals don't matter
         static System.Text.RegularExpressions.Regex Like(string t) { return new System.Text.RegularExpressions.Regex("^" + System.Text.RegularExpressions.Regex.Escape(t).Replace("\\*", ".*").Replace("\\#", "[0-9]+").Replace("\\?", "[A-Za-z0-9_]") + "$", System.Text.RegularExpressions.RegexOptions.IgnoreCase); }
 
+        // Its app was open in the last 30 days and would download this again by itself: no space to win.
+        public static bool InUse(Category c)
+        {
+            return c.BackWith.SelectMany(p => Expand(p)).Any(f => { try { return File.Exists(f) && File.GetLastWriteTimeUtc(f) > DateTime.UtcNow.AddDays(-30); } catch { return false; } });
+        }
+
         // Only items for apps that are on this PC: a folder item with none of its folders is left out.
         public static bool Installed(Category c)
         {
-            if (c.Kind == Kind.RunHistory || c.Kind == Kind.RecycleBin) return true;
+            if (InUse(c)) return false;
+            if (c.Kind == Kind.RunHistory || c.Kind == Kind.RecycleBin || c.Kind == Kind.Frames) return true;
             if (c.Roots.Any(r => { try { return Directory.Exists(r); } catch { return false; } })) return true;
             // without admin rights some Windows folders can't even be seen; keep those rows (they clean after one prompt)
             return c.AdminOnly && !Engine.IsAdmin && c.Roots.Any(r => r.StartsWith(Engine.W + "\\", StringComparison.OrdinalIgnoreCase));
@@ -127,7 +141,7 @@ namespace SpaceHunter
             {
                 case "contents": return Kind.Contents; case "subfolders": return Kind.Subfolders;
                 case "run-history": return Kind.RunHistory; case "recycle-bin": return Kind.RecycleBin;
-                case "windows-old": return Kind.WindowsOld;
+                case "windows-old": return Kind.WindowsOld; case "frames": return Kind.Frames;
             }
             throw new FormatException("cleaners.json: unknown kind '" + s + "'");
         }

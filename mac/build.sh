@@ -17,7 +17,7 @@ enum AppVersion { static let text = "%s" }
 # macOS 11 Big Sur and newer: the compiler refuses anything newer than the target, so this also checks the code
 for ARCH in arm64 x86_64; do
   swiftc -O -parse-as-library -target "${ARCH}-apple-macos11.0" \
-    -o "build/obj/SpaceHunter-${ARCH}" Sources/SpaceHunter.swift build/obj/Version.swift
+    -o "build/obj/SpaceHunter-${ARCH}" Sources/*.swift build/obj/Version.swift
 done
 lipo -create build/obj/SpaceHunter-arm64 build/obj/SpaceHunter-x86_64 -output "$APP/Contents/MacOS/SpaceHunter"
 

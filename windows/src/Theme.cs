@@ -199,7 +199,7 @@ namespace SpaceHunter
         {
             return l == Level.Safe ? "Caches, temp files and leftovers that apps and Windows rebuild or no longer need. Your files, logins and passwords aren't touched."
                  : l == Level.Review ? "Things that download again when they're needed, or history you might still want."
-                 : "Old AI chats and the files they made, old installers in Downloads, and folders you added. Nothing here is ticked for you.";
+                 : "AI chats and the files they made, video render leftovers, old installers in Downloads, and folders you added. Nothing here is ticked for you.";
         }
 
         // the one thing to do in each section, on its own highlighted line
@@ -348,6 +348,7 @@ namespace SpaceHunter
         public bool Primary, Toggled;
         bool accent;   // a tool of its own (the Storage map): a small block icon before its name
         public bool Accent { get { return accent; } set { accent = value; FitWidth(); Invalidate(); } }
+        int arrows; public int Arrows { get { return arrows; } set { arrows = value; Invalidate(); } }   // 1: two arrows apart (wider), -1: together (narrower)
         bool hover, down;
 
         // Busy: the key waits on a scan. It fills faintly from the left as items are measured, and a soft sheen passes
@@ -415,6 +416,15 @@ namespace SpaceHunter
                     g.Clip = clip;
                 }
             var tr = new RectangleF(face.X, face.Y + s, face.Width, face.Height);
+            if (arrows != 0)
+                using (var pen = new Pen(ink, 1.5f * s)) g.DrawLine(pen, face.X + face.Width / 2, face.Y + face.Height / 2 - 6 * s, face.X + face.Width / 2, face.Y + face.Height / 2 + 6 * s);   // the edge being moved
+            if (arrows != 0)
+                using (var pen = new Pen(ink, 1.7f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                    foreach (int side in new[] { -1, 1 })
+                    {
+                        float cy = face.Y + face.Height / 2, tip = face.X + face.Width / 2 + side * (arrows > 0 ? 9 : 4) * s, back = tip - side * arrows * 3.5f * s;
+                        g.DrawLines(pen, new[] { new PointF(back, cy - 3.5f * s), new PointF(tip, cy), new PointF(back, cy + 3.5f * s) });
+                    }
             if (accent && Enabled)
             {
                 // four blocks of different sizes: a tiny picture of the map

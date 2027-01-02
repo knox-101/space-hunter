@@ -14,7 +14,7 @@ using Microsoft.Win32;
 
 namespace SpaceHunter
 {
-    enum Kind { Contents, Subfolders, RunHistory, RecycleBin, WindowsOld }
+    enum Kind { Contents, Subfolders, RunHistory, RecycleBin, WindowsOld, Frames }
     enum Level { Safe, Review, Caution }
 
     class Category
@@ -31,12 +31,30 @@ namespace SpaceHunter
         public bool Partial { get { return !Checked && Picks.Count > 0; } }
         public bool Plus { get { return Checked && Picks.Count > 0; } }   // ticked, and so are some of your own files that would stay: those go as an entry of their own, to the Recycle Bin
         public bool PicksGo { get { return Picks.Count > 0 && PickBytes > 0; } }
+        // Too new for the age rule, in an item you choose from by hand: said out loud, with a way to tick it.
+        public long Held;
+        public long HeldBack { get { return Level == Level.Caution && Held >= 1 << 20 && (Kind == Kind.Frames || AgeChoice && AgeMinutes >= Engine.Day) ? Held : 0; } }
+        public bool OnlyHeld { get { return Bytes == 0 && Files == 0 && HeldBack > 0; } }
+        public string HeldLine()
+        {
+            string s = HeldOnly(); return s.Length > 0 && Kept >= 1 << 20 ? s + "  \u00b7  " + Engine.Fmt(Kept) + " unticked by you" : s;
+        }
+        string HeldOnly()
+        {
+            if (HeldBack == 0) return "";
+            if (Kind == Kind.Frames) return OnlyHeld ? "Held back. Open to see why, and to choose" : Engine.Fmt(Held) + " more is held back, open to choose";
+            return OnlyHeld ? "Used in the last " + Engine.FmtAge(AgeMinutes) + ", so it's held back. Open to choose" : Engine.Fmt(Held) + " newer is held back, open to choose";
+        }
+        public bool Sessions;             // one folder for each AI chat: named by its chat, and newer ones can be ticked by hand
+        public List<FrameRun> Runs = new List<FrameRun>();   // video render leftovers, once found
         public long Yours, Kept;   // what stays in its folders: maybe your work, or kept by you
         public long Stay { get { return Math.Max(0, Yours - (Plus && PickBytes > 0 ? PickBytes : 0)) + Kept; } }
-        public string StayLine() { return Stay < 1 << 20 ? "" : Yours == 0 ? Engine.Fmt(Kept) + " kept by you" : Engine.Fmt(Stay) + " stays"; }
+        public string StayLine() { return Stay < 1 << 20 ? "" : Yours == 0 ? Engine.Fmt(Kept) + " unticked by you" : Engine.Fmt(Stay) + " stays"; }
         public bool Included { get { return Checked || Picks.Count > 0; } }
         public long[] On = new long[Disks.Count], PickOn = new long[Disks.Count];   // Bytes and PickBytes, disk by disk
         public long CleanOn(int disk) { return (Checked ? On[disk] : 0) + (PicksGo ? PickOn[disk] : 0); }
+        // what of that only frees space once the Recycle Bin is emptied: a tool's own files are deleted even when something you picked beside them isn't
+        public long BinOn(int disk) { return (Checked && !CantBin && (Recycle || !ComesBack && !ForGood) ? On[disk] : 0) + (PicksGo && ToBin ? PickOn[disk] : 0); }
         public long CleanBytes { get { return (Checked ? Bytes : 0) + (PicksGo ? PickBytes : 0); } }
         // Only items that fill up over time offer "older than"; caches and the like are cleaned all at once.
         public bool AgeChoice { get { return (Kind == Kind.Contents || Kind == Kind.Subfolders) && (DefaultAgeMinutes > 0 || IsCustom); } }
@@ -44,6 +62,23 @@ namespace SpaceHunter
         public Level Level;
         public Kind Kind;
         public List<string> Roots = new List<string>();
+        public string[] ElsewherePaths = new string[0];   // another item's folders inside this one: only that item offers and cleans them
+        // What is never entered: folder names, and the full paths of the chat folders that belong to the other item.
+        public HashSet<string> Leave()
+        {
+            var x = new HashSet<string>(ExcludeDirs, StringComparer.OrdinalIgnoreCase);
+            foreach (var root in ElsewherePaths.SelectMany(Cleaners.Expand)) try { foreach (var d in Directory.GetDirectories(root)) x.Add(d); } catch { }
+            x.UnionWith(Within()); return x;
+        }
+        // A folder you added around another item's folders: that item has its own row, so it's counted and cleaned there only.
+        public static List<Category> Listed = new List<Category>();
+        public IEnumerable<string> Within()
+        {
+            if (!IsCustom) return new string[0];
+            return Listed.Where(o => !o.IsCustom && o.Kind != Kind.Frames && !o.OwnFilesStay && o.Extensions == null && !o.TopLevelOnly).SelectMany(o => o.Roots)
+                .Where(r => Roots.Any(m => r.StartsWith(m.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))).ToList();
+        }
+        public bool Linked;                             // its files can have a second name in your projects
         public string[] ExcludeDirs = new string[0];   // folder names never entered (e.g. an AI agent's "memory")
         public HashSet<string> Extensions;              // only files with these extensions (e.g. installers in Downloads)
         public bool TopLevelOnly;                       // only files directly in the folder; sub-folders are never touched
@@ -67,7 +102,10 @@ namespace SpaceHunter
         // An item is work until cleaners.json says "comesBack", so a new item or a folder you added is safe by default.
         public bool ComesBack;
         public bool ForGood;                            // this clean: you chose to delete work for good
+        public string[] BackWith = new string[0];       // files an app writes each time it opens: used in the last 30 days, it would only download this again, so it isn't offered
         public string[] KeepInside = new string[0];     // names inside a tool's folders that hold work: "LocalHistory", "mcp-*"
+        public System.Text.RegularExpressions.Regex KeepLike;   // the same by pattern: a model you trained among the downloaded ones
+        public bool SomeStay { get { return OwnFilesStay || KeepInside.Length > 0 || KeepLike != null; } }
         public bool CantBin { get { return Kind == Kind.RecycleBin || Kind == Kind.WindowsOld || Kind == Kind.RunHistory; } }
         public bool Work { get { return !ComesBack || Picks.Count > 0 && (OwnFilesStay || Picks.Any(p => Stays(p, true))); } }
         public bool ToBin { get { return !CantBin && (Recycle || Work && !ForGood); } }
@@ -76,7 +114,8 @@ namespace SpaceHunter
         // Something in this tool's folder that could be work: it is left where it is.
         public bool Stays(string path, bool dir)
         {
-            if (!OwnFilesStay && KeepInside.Length == 0) return false;
+            if (!SomeStay) return false;
+            if (KeepLike != null && KeepLike.IsMatch(path)) return true;
             string root = Roots.FirstOrDefault(r => path.StartsWith(r.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)); if (root == null) return false;
             var parts = path.Substring(root.TrimEnd('\\').Length + 1).Split('\\');
             foreach (var k in KeepInside) foreach (var p in parts) if (k.EndsWith("*") ? p.StartsWith(k.TrimEnd('*'), StringComparison.OrdinalIgnoreCase) : p.Equals(k, StringComparison.OrdinalIgnoreCase)) return true;
@@ -100,7 +139,7 @@ namespace SpaceHunter
         public string Plain;                            // what it is, in one everyday sentence: always in view in the panel
         public string KeepIf;                           // does it come back, and when to keep it: always in view in the panel
         static string FirstOf(string t) { if (string.IsNullOrEmpty(t)) return ""; int i = t.IndexOf(". "); return i > 0 && i < 160 ? t.Substring(0, i + 1) : t; }
-        public string PlainLine() { return IsCustom ? "A folder you added." : string.Join(" ", new[] { Plain ?? (Refused == null ? FirstOf(What) : null), LastRan(), Stay - Kept >= 1 << 20 ? Engine.Fmt(Stay - Kept) + " in here may be yours, so it stays until you tick it." : null, Kept >= 1 << 20 ? Engine.Fmt(Kept) + " is kept by you." : null }.Where(q => !string.IsNullOrEmpty(q))); }   // shown in its open row
+        public string PlainLine() { return IsCustom ? "A folder you added." + (Within().Any(Directory.Exists) ? " Part of it has a row of its own, so it isn't counted here." : "") : string.Join(" ", new[] { Plain ?? (Refused == null ? FirstOf(What) : null), LastRan(), Stay - Kept >= 1 << 20 ? Engine.Fmt(Stay - Kept) + " in here may be yours, so it stays until you tick it." : null, Kept >= 1 << 20 ? Engine.Fmt(Kept) + " you unticked stays." : null }.Where(q => !string.IsNullOrEmpty(q))); }   // shown in its open row
         public string KeepLine() { return Refused != null ? "" : IsCustom ? FirstOf(SafeText) + " Check before ticking." : KeepIf ?? FirstOf(After); }
         public bool ByChat;                             // AI agents' chats: shown by name, sorted by what you'd lose; picks follow the age too
         public Dictionary<string, string> Names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);   // what a known file is
@@ -120,7 +159,8 @@ namespace SpaceHunter
     class Item
     {
         public string Path, Name;   // the plain form (no "\\?\")
-        public long Length;
+        public long Length, Full;    // what it takes on the disk; what it would be written out (a virtual disk is mostly holes)
+        public bool Shared;          // it may have a second name somewhere (a link): then deleting this one frees nothing
         public DateTime Write, Created;
         public FileAttributes Attr;
         public DateTime Cut = DateTime.MaxValue;   // deleted only if it's still older than this at that moment
@@ -130,7 +170,7 @@ namespace SpaceHunter
         public string DirectoryName { get { int i = Path.LastIndexOf('\\'); return i < 0 ? "" : Path.Substring(0, i); } }
         public static Item Of(FileInfo f)
         {
-            try { return new Item { Path = Engine.Plain(f.FullName), Name = f.Name, Length = f.Length, Write = f.LastWriteTime, Created = f.CreationTime, Attr = f.Attributes }; }
+            try { return new Item { Path = Engine.Plain(f.FullName), Name = f.Name, Length = Engine.OnDisk(f.FullName, f.Attributes, f.Length), Full = f.Length, Write = f.LastWriteTime, Created = f.CreationTime, Attr = f.Attributes }; }
             catch { return null; }   // gone or unreadable: left alone
         }
     }
@@ -184,10 +224,11 @@ namespace SpaceHunter
     class Counter
     {
         public long Files, Bytes, Skipped, Recycled, RecycledBytes;
+        public long Held;                                    // while measuring: too new for the age rule
         public long Yours, Kept; public bool Holding;        // while measuring: what stays, counted only when Holding
         public readonly long[] On = new long[Disks.Count];   // while measuring: how much of Bytes is on each disk
         public void Put(string path, long len) { Bytes += len; On[Disks.At(path)] += len; }
-        public void Add(Counter part) { Files += part.Files; Bytes += part.Bytes; Yours += part.Yours; Kept += part.Kept; for (int i = 0; i < On.Length; i++) On[i] += part.On[i]; }
+        public void Add(Counter part) { Files += part.Files; Bytes += part.Bytes; Held += part.Held; Yours += part.Yours; Kept += part.Kept; for (int i = 0; i < On.Length; i++) On[i] += part.On[i]; }
         public volatile bool Cancel;
         public string Current;
         public Action<string, long, bool> OnItem;            // path, size, deleted?
@@ -198,6 +239,7 @@ namespace SpaceHunter
     static class TestHome
     {
         public static string Dir;
+        static bool? full; public static bool Full { get { if (full == null) full = Dir != null && File.Exists(Path.Combine(Dir, "count-as-said.txt")); return full.Value; } }   // its big files are hollow
         public static string Or(string sub, Environment.SpecialFolder real) { return Dir != null ? Path.Combine(Dir, sub) : Environment.GetFolderPath(real); }
     }
 
@@ -340,7 +382,11 @@ namespace SpaceHunter
         }
 
         // personal folders (e.g. Downloads) are only ever touched through an extension filter, top level only
-        static bool Allowed(Category c, string root) { return IsSafeRoot(root) || c.Extensions != null && c.TopLevelOnly; }
+        // Both the folder as listed and the place it really is: a folder above it may be a link into your own files.
+        static bool Allowed(Category c, string root)
+        {
+            string real = Links.Real(root); return (IsSafeRoot(root) || c.Extensions != null && c.TopLevelOnly) && (real == null || IsSafeRoot(real) || c.Extensions != null && c.TopLevelOnly);
+        }
 
         static bool IsSafeRoot(string root)
         {
@@ -380,8 +426,8 @@ namespace SpaceHunter
         public static void Process(Category c, bool delete, Counter cnt)
         {
             if (c.Blocked) return;   // system folder: measured and cleaned by the permission helper
-            DateTime cutoff = DateTime.Now.AddMinutes(-c.AgeMinutes);
-            var exclude = new HashSet<string>(c.ExcludeDirs, StringComparer.OrdinalIgnoreCase);
+            DateTime cutoff = DateTime.UtcNow.AddMinutes(-c.AgeMinutes).ToLocalTime(), lately = DateTime.UtcNow.AddMinutes(-Chats.BusyMinutes).ToLocalTime();
+            var exclude = c.Leave(); var busy = c.ByChat ? Chats.BusyIds(c) : null;   // nothing of a chat in use goes, not even its old logs
 
             if (c.Kind == Kind.RunHistory)
             {
@@ -445,12 +491,14 @@ namespace SpaceHunter
             if (c.Kind == Kind.WindowsOld) { cnt.Add(Measure(c)); return; }
 
             if (c.Refused != null || delete && RefusedNow(c)) return;   // the safety rules refuse it now
+            if (c.Kind == Kind.Frames) { ProcessFrames(c, delete, cnt, !delete || c.Checked); return; }
             if (delete && c.Partial) { ProcessPicks(c, true, cnt); return; }   // only what you picked
             var bin = delete && c.ToBin ? new RecycleBatch(cnt) : null;
             delNow = delete && bin == null && !c.ByChat ? new DeleteBatch(cnt) : null; if (bin != null) bin.InOrder = c.ByChat;   // a chat goes before its name file
+            linksNow = LinksOf(c);
             skipNow = c.KeptNow();   // what you unticked under "What's inside" (or inside a folder you added)
             touchedNow = new HashSet<string>(StringComparer.OrdinalIgnoreCase);   // folders this clean takes files out of
-            cnt.Holding = !delete && c.Extensions == null && !c.ByChat;
+            cnt.Holding = !delete && c.Extensions == null;
             foreach (var root in c.Roots)
             {
                 if (cnt.Cancel) break;
@@ -466,8 +514,8 @@ namespace SpaceHunter
                 var rd = new DirectoryInfo(root);
                 if ((rd.Attributes & FileAttributes.ReparsePoint) != 0) continue;   // never follow a root that is a link
                 if (Keep.IsKept(rd.FullName)) { Hold(rd.FullName, cnt, exclude); continue; }
-                var ext = c.Extensions;
-                Func<Item, bool> wanted = f => (ext == null || ext.Contains(f.Extension)) && !(c.ByChat && Chats.IsNameOfLiveChat(f)) && !((c.OwnFilesStay || c.KeepInside.Length > 0) && c.Stays(f.Path, false));
+                var ext = c.Extensions; var live = c.IsCustom && c.AgeMinutes > 0 ? LiveHistory(cutoff) : null;
+                Func<Item, bool> wanted = f => (ext == null || ext.Contains(f.Extension)) && !(c.ByChat && (Chats.IsNameOfLiveChat(f) || busy.Contains(Chats.IdOf(root.TrimEnd('\\'), f.Path)))) && !(c.SomeStay && c.Stays(f.Path, false)) && !(live != null && live(f.Path));
                 Action<Item> each = f => { if (wanted(f)) Handle(f, cutoff, delete, cnt, bin); };
                 if (c.Kind == Kind.Contents && c.TopLevelOnly)
                 {
@@ -480,7 +528,7 @@ namespace SpaceHunter
                 else if (c.Kind == Kind.Contents)
                 {
                     Clear(rd.FullName, false, wanted, cutoff, cnt, bin, exclude);
-                    if (delete) RemoveEmptyDirs(rd, true, exclude, cutoff, p => c.Stays(p, true));
+                    if (delete) RemoveEmptyDirs(rd, true, exclude, cutoff, p => c.Stays(p, true) || live != null && live(p));
                 }
                 else
                 {
@@ -493,18 +541,36 @@ namespace SpaceHunter
                         if (Keep.IsKept(s.FullName)) { Hold(s.FullName, cnt, exclude); continue; }
                         if (!delete)   // measuring: its newest file and its size in one read
                         {
-                            DateTime n = AgeTime(s); var part = new Counter { Holding = cnt.Holding };
-                            Walk(s.FullName, f => { if (f.Age > n) n = f.Age; Handle(f, DateTime.MaxValue, false, part, null); }, part, exclude);
-                            if (n < cutoff) cnt.Add(part); else cnt.Kept += part.Kept;
+                            DateTime n = AgeTime(s), wrote = DateTime.MinValue; var part = new Counter { Holding = cnt.Holding };
+                            Walk(s.FullName, f => { if (f.Age > n) n = f.Age; if (f.Write > wrote) wrote = f.Write; Handle(f, DateTime.MaxValue, false, part, null); }, part, exclude);
+                            bool inUse = c.Sessions && (wrote > lately || Chats.ChatBusy(s.FullName));
+                            if (n < cutoff && !inUse) cnt.Add(part); else { cnt.Kept += part.Kept; if (!inUse) cnt.Held += part.Bytes; }   // what's in use can't be chosen, so it isn't promised
                             continue;
                         }
-                        if (Newest(s, cnt) >= cutoff) continue;
+                        if (Newest(s, cnt) >= cutoff || c.Sessions && Chats.FolderBusy(s.FullName)) continue;   // the same rule as when measuring, whatever the age
                         Clear(s.FullName, true, f => true, DateTime.MaxValue, cnt, bin, exclude);
                         if (delete) RemoveEmptyDirs(s, false, exclude, DateTime.MaxValue, p => c.Stays(p, true));   // the whole old session folder goes
                     }
                 }
             }
-            FlushAll(bin);
+            FlushAll(bin); if (linksNow != null && !delete) linksNow.Settle(cnt); linksNow = null;
+        }
+
+        // A project's version history is one thing: taking only its old parts breaks it. So in a folder you added, all of it
+        // stays while anything in that project is newer than the age.
+        static Func<string, bool> LiveHistory(DateTime cutoff)
+        {
+            var known = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase); var skip = skipNow;
+            return path =>
+            {
+                int at = -1, len = 0; foreach (var n in new[] { "\\.git", "\\.hg", "\\.svn" }) { int i = (path + "\\").IndexOf(n + "\\", StringComparison.OrdinalIgnoreCase); if (i >= 0 && (at < 0 || i < at)) { at = i; len = n.Length; } }
+                if (at < 0) return false; string project = path.Substring(0, at); bool live;
+                lock (known)
+                {
+                    if (known.TryGetValue(project, out live)) return live;
+                    bool any = false; var c = new Counter(); Walk(project, f => { if (f.Age >= cutoff) { any = true; c.Cancel = true; } }, c, new HashSet<string>()); known[project] = any; return any;
+                }
+            };
         }
 
         // A folder you added is checked again right before it's cleaned: an app may have moved in since it was listed.
@@ -515,29 +581,32 @@ namespace SpaceHunter
         public static void ProcessPicks(Category c, bool delete, Counter cnt)
         {
             if (c.Refused != null || c.Blocked || delete && RefusedNow(c)) return;
+            if (c.Kind == Kind.Frames) { ProcessFrames(c, delete, cnt, false); return; }
             var roots = ExistingRoots(c).Select(r => r.TrimEnd('\\')).ToList();
             foreach (var r in roots) Disks.Learn(r);
             List<string> picks; try { picks = c.Picks.ToList(); } catch { return; }
             picks = picks.Where(p => roots.Any(r => p.StartsWith(r + "\\", StringComparison.OrdinalIgnoreCase)))
                          .Where(p => !picks.Any(q => q != p && p.StartsWith(q + "\\", StringComparison.OrdinalIgnoreCase))).ToList();   // a pick inside a picked folder is covered
-            var exclude = new HashSet<string>(c.ExcludeDirs, StringComparer.OrdinalIgnoreCase);
+            var exclude = c.Leave(); if (exclude.Count > 0) picks = picks.Where(p => !exclude.Any(x => p.Equals(x, StringComparison.OrdinalIgnoreCase) || x.Length > 3 && x[1] == ':' && p.StartsWith(x + "\\", StringComparison.OrdinalIgnoreCase))).ToList();
             var bin = delete && c.ToBin ? new RecycleBatch(cnt) : null;
             delNow = delete && bin == null && !c.ByChat ? new DeleteBatch(cnt) : null; if (bin != null) bin.InOrder = c.ByChat;   // a chat goes before its name file
-            skipNow = c.KeptNow();
+            skipNow = c.KeptNow(); linksNow = LinksOf(c);
             touchedNow = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var ext = c.Extensions;
             if (c.ByChat)   // piles and chats: only what's older than the age, whatever is picked
             {
-                DateTime cutoff = DateTime.Now.AddMinutes(-c.AgeMinutes);
-                var all = c.Picks.ToList();
+                DateTime cutoff = DateTime.UtcNow.AddMinutes(-c.AgeMinutes).ToLocalTime(), now = DateTime.UtcNow.AddMinutes(-Chats.BusyMinutes).ToLocalTime(); if (cutoff > now) now = cutoff;
+                var all = c.Picks.ToList(); bool anyNew = all.Any(Chats.IsNew); var busy = Chats.BusyIds(c);
                 foreach (var root in roots)
                 {
                     if (cnt.Cancel) break;
                     if (!IsSafeRoot(root) || Keep.IsKept(root)) continue;
                     var rd = new DirectoryInfo(root); if ((rd.Attributes & FileAttributes.ReparsePoint) != 0) continue;
-                    Func<Item, bool> picked = f => Chats.Picked(f.Path, all) && !Chats.IsNameOfLiveChat(f);
-                    if (delete) Clear(rd.FullName, false, picked, cutoff, cnt, bin, exclude);
-                    else Walk(rd.FullName, f => { if (picked(f)) Handle(f, cutoff, false, cnt, null); }, cnt, exclude);
+                    // older files follow the old chats' ticks, newer ones the recent chats' own; nothing of a chat in use goes
+                    Func<Item, bool> picked = f => !busy.Contains(Chats.IdOf(root, f.Path)) && (f.Age < cutoff ? Chats.Picked(f.Path, all, false) : anyNew && Chats.Picked(f.Path, all, true)) && !Chats.IsNameOfLiveChat(f);
+                    var cut = anyNew ? now : cutoff;
+                    if (delete) Clear(rd.FullName, false, picked, cut, cnt, bin, exclude);
+                    else Walk(rd.FullName, f => { if (picked(f)) Handle(f, cut, false, cnt, null); }, cnt, exclude);
                     if (delete) RemoveEmptyDirs(rd, true, exclude, DateTime.MinValue, p => false);   // only folders this clean emptied
                 }
                 return;
@@ -548,6 +617,12 @@ namespace SpaceHunter
                 try
                 {
                     if (Keep.IsKept(p) || Custom.IsSkipped(p, skipNow)) continue;
+                    if (c.Sessions)
+                    {
+                        string own = SessionOf(roots, p); var od = new DirectoryInfo(own);
+                        if (od.Exists && Chats.FolderBusy(own)) { if (delete) cnt.Skipped++; continue; }   // its chat is in use
+                        if (!delete && c.Checked && od.Exists && Newest(od, cnt) < DateTime.UtcNow.AddMinutes(-c.AgeMinutes).ToLocalTime()) continue;   // the ticked item already counts it
+                    }
                     var fi = new FileInfo(p);
                     if (fi.Exists)
                     {
@@ -555,7 +630,7 @@ namespace SpaceHunter
                         continue;
                     }
                     var di = new DirectoryInfo(p);
-                    if (!di.Exists || (di.Attributes & FileAttributes.ReparsePoint) != 0 || c.TopLevelOnly || exclude.Contains(di.Name)) continue;
+                    if (!di.Exists || (di.Attributes & FileAttributes.ReparsePoint) != 0 || c.TopLevelOnly || Left(exclude, di.FullName, di.Name)) continue;
                     Func<Item, bool> kind = f => (ext == null || ext.Contains(f.Extension)) && c.MayPick(f.Path);
                     if (delete) Clear(di.FullName, true, kind, DateTime.MaxValue, cnt, bin, exclude);
                     else Walk(di.FullName, f => { if (kind(f)) Handle(f, DateTime.MaxValue, false, cnt, null); }, cnt, exclude);
@@ -563,7 +638,42 @@ namespace SpaceHunter
                 }
                 catch { cnt.Skipped++; }
             }
+            FlushAll(bin); if (linksNow != null && !delete) linksNow.Settle(cnt); linksNow = null;
+        }
+
+        internal static string SessionOf(List<string> roots, string p)   // the chat's folder a path is in
+        {
+            string root = roots.First(r => p.StartsWith(r + "\\", StringComparison.OrdinalIgnoreCase)); int i = p.IndexOf('\\', root.Length + 1); return i < 0 ? p : p.Substring(0, i);
+        }
+
+        // Render leftovers: only the numbered pictures themselves, and only after looking at each run again.
+        static void ProcessFrames(Category c, bool delete, Counter cnt, bool all)
+        {
+            var none = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (!delete && all) c.Runs = Frames.Find(() => cnt.Cancel).Where(r => Directory.Exists(r.Dir)).ToList();
+            skipNow = c.KeptNow(); touchedNow = new HashSet<string>(StringComparer.OrdinalIgnoreCase); delNow = null;
+            var bin = delete ? (c.ToBin ? new RecycleBatch(cnt) : null) : null; if (delete && bin == null) delNow = new DeleteBatch(cnt);
+            foreach (var was in c.Runs.ToList())
+            {
+                if (cnt.Cancel) break;
+                if (!all && !c.Picks.Contains(was.Key)) continue;
+                if (!all && c.Checked && was.Why == null || was.Firm) continue;   // the ticked item already counts it, or it always stays
+                if (!delete) { if (all && was.Why != null) cnt.Held += was.Bytes; else { cnt.Files += was.Count; cnt.Put(was.Dir, was.Bytes); } continue; }
+                if (all && was.Why != null) continue;   // held back: only a tick of its own takes it
+                var r = Frames.Again(was);
+                if (r == null || r.Firm || r.Why != null && was.Why == null) { cnt.Skipped += was.Count; continue; }   // it changed since it was listed
+                Clear(r.Dir, true, r.Owns, DateTime.UtcNow.AddHours(-1).ToLocalTime(), cnt, bin, none);
+                FlushAll(bin); RemoveEmptyDirs(new DirectoryInfo(r.Dir), false, none, DateTime.MinValue, p => false);
+            }
             FlushAll(bin);
+        }
+
+        public static bool Left(HashSet<string> exclude, string path, string name) { return exclude.Count > 0 && (exclude.Contains(name) || exclude.Contains(Plain(path))); }
+        // A folder holding nothing but another item's folders: that item lists it.
+        public static bool AllElsewhere(HashSet<string> exclude, string dir)
+        {
+            if (!exclude.Any(x => x.StartsWith(dir + "\\", StringComparison.OrdinalIgnoreCase))) return false;
+            bool any = false; Walk(dir, f => any = true, new Counter(), exclude); return !any;
         }
 
         static Counter Measure(Category c)
@@ -607,12 +717,13 @@ namespace SpaceHunter
             // the newer of "last changed" and "arrived here": photos copied in today are new, whatever their date
             DateTime t = f.Age; long len = f.Length;
             if (Keep.IsKept(f.Path)) { if (cnt.Holding) cnt.Kept += len; return; }   // on the keep list: never touched
-            if (t >= cutoff) { if (delete) cnt.Skipped++; return; }
-            if (!delete) { cnt.Files++; cnt.Put(f.Path, len); return; }
+            if (t >= cutoff) { if (delete) cnt.Skipped++; else cnt.Held += len; return; }
+            if (!delete) { cnt.Files++; if (linksNow == null || !linksNow.Holds(f)) cnt.Put(f.Path, len); return; }
+            f.Shared = linksNow != null && len >= linksNow.Min;
             f.Cut = cutoff; cnt.Current = f.Path;
             if (bin != null && ChangedSince(f)) { cnt.Skipped++; return; }
             if (touchedNow != null) touchedNow.Add(f.DirectoryName);
-            if (bin != null) { bin.Add(f.Path, len); return; }
+            if (bin != null) { bin.Add(f.Path, len, f.Full); return; }
             if (delNow != null) { delNow.Add(f); return; }
             Gone(f, TryDelete(f), cnt);
         }
@@ -650,7 +761,7 @@ namespace SpaceHunter
 
         // To the Recycle Bin: a folder that goes whole is moved as one, which is far quicker than file by file (and can be
         // put back as one). Whole means nothing in it stays: no file that's kept, too new or not part of the item, no link.
-        class Bundle { public string Path; public long Bytes, Files; public bool Whole = true; public List<Item> Loose = new List<Item>(); public List<Bundle> Subs = new List<Bundle>(); }
+        class Bundle { public string Path; public long Bytes, Full, Files; public bool Whole = true; public List<Item> Loose = new List<Item>(); public List<Bundle> Subs = new List<Bundle>(); }
         static Bundle Look(string dir, Func<Item, bool> wanted, DateTime cutoff, Counter cnt, HashSet<string> exclude)
         {
             var b = new Bundle { Path = dir }; var files = new List<Item>(); var subs = new List<string>();
@@ -659,14 +770,14 @@ namespace SpaceHunter
             {
                 if (cnt.Cancel) { b.Whole = false; return b; }
                 f.Cut = cutoff;
-                if (wanted(f) && f.Age < cutoff && !Custom.IsSkipped(f.Path, skipNow) && !Keep.IsKept(f.Path) && !ChangedSince(f) && !InUse(f.Path)) { b.Bytes += f.Length; b.Files++; if (f.Path.Length >= 260) b.Whole = false; }
+                if (wanted(f) && f.Age < cutoff && !Custom.IsSkipped(f.Path, skipNow) && !Keep.IsKept(f.Path) && !ChangedSince(f) && !InUse(f.Path)) { b.Bytes += f.Length; b.Full += f.Full; b.Files++; if (f.Path.Length >= 260) b.Whole = false; }
                 else b.Whole = false;
                 b.Loose.Add(f);
             }
             foreach (var sub in subs)
             {
                 if (cnt.Cancel || Keep.IsKept(sub) || Custom.IsSkipped(sub, skipNow)) { b.Whole = false; continue; }
-                var k = Look(sub, wanted, cutoff, cnt, exclude); b.Subs.Add(k); b.Bytes += k.Bytes; b.Files += k.Files; if (!k.Whole) b.Whole = false;
+                var k = Look(sub, wanted, cutoff, cnt, exclude); b.Subs.Add(k); b.Bytes += k.Bytes; b.Full += k.Full; b.Files += k.Files; if (!k.Whole) b.Whole = false;
             }
             if (files.Count == 0 && subs.Count == 0) try { if (AgeTime(new DirectoryInfo(Long(dir))) >= cutoff) b.Whole = false; } catch { b.Whole = false; }   // an empty folder made a moment ago stays
             return b;
@@ -674,7 +785,7 @@ namespace SpaceHunter
         static void Bin(Bundle b, bool itself, Func<Item, bool> wanted, DateTime cutoff, Counter cnt, RecycleBatch bin)
         {
             if (cnt.Cancel) return;
-            if (itself && b.Whole && b.Files > 1 && bin.AddFolder(b.Path, b.Bytes, b.Files, () => BinInside(b, wanted, cutoff, cnt, bin))) { if (touchedNow != null) touchedNow.Add(Path.GetDirectoryName(b.Path)); return; }
+            if (itself && b.Whole && b.Files > 1 && bin.AddFolder(b.Path, b.Bytes, b.Full, b.Files, () => BinInside(b, wanted, cutoff, cnt, bin))) { if (touchedNow != null) touchedNow.Add(Path.GetDirectoryName(b.Path)); return; }
             BinInside(b, wanted, cutoff, cnt, bin);
         }
         static void BinInside(Bundle b, Func<Item, bool> wanted, DateTime cutoff, Counter cnt, RecycleBatch bin)
@@ -694,6 +805,7 @@ namespace SpaceHunter
         static bool TryDelete(Item f)
         {
             string lp = Long(f.Path);
+            if (f.Shared) { uint names; if (FileId(f.Path, out names) != null && names > 1) f.Length = 0; }   // another name keeps it on the disk
             if (f.Cut != DateTime.MaxValue)   // one opening for both: is it still old enough, then delete it
                 using (var h = CreateFileW(lp, 0x10080 /* delete, read its dates */, 7, IntPtr.Zero, 3, 0x200000 /* never through a link */, IntPtr.Zero))
                 {
@@ -815,7 +927,7 @@ namespace SpaceHunter
         // answers several at once. The top is opened up a level or two until there are enough folders to share out.
         static void WalkWide(string root, Func<Item, bool> wanted, DateTime cutoff, Counter cnt, HashSet<string> exclude)
         {
-            var skip = skipNow;
+            var skip = skipNow; var links = linksNow;
             Action<Item, Counter> take = (f, into) =>
             {
                 if (wanted(f)) Handle(f, cutoff, false, into, null);
@@ -838,16 +950,19 @@ namespace SpaceHunter
             parts.AddRange(work);
             Parallel.ForEach(parts, new ParallelOptions { MaxDegreeOfParallelism = 4 }, dir =>
             {
-                skipNow = skip;   // each thread keeps its own copy of what you unticked
+                skipNow = skip; linksNow = links;   // each thread keeps its own copy of what you unticked
+                try {
                 var part = new Counter { Holding = cnt.Holding };
                 Walk(dir, f => take(f, part), part, exclude);
                 lock (cnt) { cnt.Add(part); cnt.Skipped += part.Skipped; }
+                } finally { linksNow = null; }
             });
+            linksNow = links;   // this thread took a share of the work too
         }
 
         // One folder's files and sub-folders, from Windows' folder listing (links left out)
         // False when something in it was left out (a link, a folder never entered) or it couldn't be read.
-        static bool ListDir(string dir, List<Item> files, List<string> subs, HashSet<string> exclude)
+        internal static bool ListDir(string dir, List<Item> files, List<string> subs, HashSet<string> exclude)
         {
             string p = Plain(dir).TrimEnd('\\') + "\\";
             WIN32_FIND_DATAW d;
@@ -862,14 +977,49 @@ namespace SpaceHunter
                     if (name == "." || name == "..") continue;
                     var attr = (FileAttributes)d.dwFileAttributes;
                     if ((attr & FileAttributes.ReparsePoint) != 0) { all = false; continue; }
-                    if ((attr & FileAttributes.Directory) != 0) { if (!exclude.Contains(name)) subs.Add(p + name); else all = false; continue; }
-                    files.Add(new Item { Path = p + name, Name = name, Attr = attr, Length = ((long)d.nFileSizeHigh << 32) | d.nFileSizeLow,
+                    if ((attr & FileAttributes.Directory) != 0) { if (!Left(exclude, p + name, name)) subs.Add(p + name); else all = false; continue; }
+                    files.Add(new Item { Path = p + name, Name = name, Attr = attr, Full = ((long)d.nFileSizeHigh << 32) | d.nFileSizeLow, Length = OnDisk(p + name, attr, ((long)d.nFileSizeHigh << 32) | d.nFileSizeLow),
                                          Write = Time(d.ftLastWriteTime), Created = Time(d.ftCreationTime) });
                 } while (FindNextFileW(h, out d));
             }
             finally { FindClose(h); }
             return all;
         }
+
+        // Nearly every file takes what it says. One with holes in it (a virtual disk), or compressed by Windows, takes less.
+        public static long OnDisk(string path, FileAttributes attr, long said)
+        {
+            if ((attr & (FileAttributes.SparseFile | FileAttributes.Compressed)) == 0 || said == 0 || TestHome.Full) return said;
+            uint hi, lo = GetCompressedFileSizeW(Long(path), out hi); return lo == 0xFFFFFFFF && Marshal.GetLastWin32Error() != 0 ? said : Math.Min(said, ((long)hi << 32) | lo);
+        }
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern uint GetCompressedFileSizeW(string path, out uint hi);
+
+        // Package stores (uv, pnpm, conda) give one file several names: in the store and in each project. Its space comes back
+        // only when the last name goes, so it counts only when every one of them is in this item. Asking means opening the
+        // file, so only those stores are asked, and big files in folders you added.
+        class LinkSet
+        {
+            class One { public uint Names, Here; public long Size; public string Path; }
+            readonly Dictionary<string, One> all = new Dictionary<string, One>(); public readonly long Min;
+            public LinkSet(long min) { Min = min; }
+            public bool Holds(Item f)
+            {
+                if (f.Length < Min) return false; uint names; string id = FileId(f.Path, out names); if (id == null || names < 2) return false;
+                lock (all) { One o; if (!all.TryGetValue(id, out o)) all[id] = o = new One { Names = names, Size = f.Length, Path = f.Path }; o.Here++; }
+                return true;
+            }
+            public void Settle(Counter cnt) { lock (all) { foreach (var o in all.Values) if (o.Here >= o.Names) cnt.Put(o.Path, o.Size); all.Clear(); } }
+        }
+        [ThreadStatic] static LinkSet linksNow;
+        static LinkSet LinksOf(Category c) { return c.Linked ? new LinkSet(16 << 10) : c.IsCustom ? new LinkSet(1 << 20) : null; }
+        static string FileId(string path, out uint names)
+        {
+            names = 1; BY_HANDLE i;
+            using (var h = CreateFileW(Long(path), 0x80, 7, IntPtr.Zero, 3, 0x200000, IntPtr.Zero)) if (h.IsInvalid || !GetFileInformationByHandle(h, out i)) return null;
+            names = i.Names; return i.Volume + ":" + i.IdHigh + ":" + i.IdLow;
+        }
+        [StructLayout(LayoutKind.Sequential)] struct BY_HANDLE { public uint Attr; public System.Runtime.InteropServices.ComTypes.FILETIME A, B, C; public uint Volume, SizeHigh, SizeLow, Names, IdHigh, IdLow; }
+        [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle h, out BY_HANDLE i);
 
         // A file's age: the newer of "last changed" and "arrived here" (copying or unzipping sets a new creation time), so
         // photos copied in today count as new, whatever their own date.
@@ -898,7 +1048,7 @@ namespace SpaceHunter
                 try   // one folder that can't be read never stops the rest
                 {
                     var s = Deep(s0);
-                    if ((s.Attributes & FileAttributes.ReparsePoint) == 0 && !exclude.Contains(s.Name) && !Keep.IsKept(s.FullName) && !Custom.IsSkipped(s.FullName, skipNow) && !stays(Plain(s.FullName))) RemoveEmptyDirs(s, false, exclude, cutoff, stays);
+                    if ((s.Attributes & FileAttributes.ReparsePoint) == 0 && !Left(exclude, s.FullName, s.Name) && !Keep.IsKept(s.FullName) && !Custom.IsSkipped(s.FullName, skipNow) && !stays(Plain(s.FullName))) RemoveEmptyDirs(s, false, exclude, cutoff, stays);
                 }
                 catch { }
             if (isRoot) return;
@@ -980,7 +1130,7 @@ namespace SpaceHunter
                 long v;
                 if (binLimits.TryGetValue(root, out v)) return v;
                 long total = 0; try { total = new DriveInfo(root).TotalSize; } catch { }
-                v = total / 20;   // Windows' usual default is about 5% of the drive
+                v = NoBinPolicy() ? 0 : total / 20;   // Windows' usual default is about 5% of the drive
                 try
                 {
                     var sb = new System.Text.StringBuilder(64);
@@ -1007,7 +1157,7 @@ namespace SpaceHunter
         // AI apps and editors keep chats, sign-ins and settings in these AppData folders: nothing in them is ever added
         static readonly string[] AppDataNames = { "Claude", "Claude-", "Codex", "ChatGPT", "OpenAI", "Cursor", "Windsurf", "Antigravity", "Antigravity IDE", "Code", "Code - ", "VSCodium", "github-copilot", "Ollama", "warp", "Zed", "kiro-cli", "Kiro", "devin", "Trae", "Jan", "goose", "Block", "opencode", "Muse", "Muse Code", "Manus" };
         // What apps keep sign-ins in. A folder with one of these, or anywhere inside such a folder, is never added.
-        static readonly string[] SignInFiles = { "Local State", "Login Data", "logins.json", "key4.db", "hosts.yml", "credentials.db", "access_tokens.db" };
+        static readonly string[] SignInFiles = { "Local State", "Login Data", "logins.json", "key4.db", "hosts.yml", "credentials.db", "access_tokens.db", "ext4.vhdx" };   // ext4.vhdx: a whole Linux system (WSL)
 
         // A folder name that plainly means throwaway files. "LocalCache" is where Store apps keep their real data.
         static bool IsCacheName(string n)
@@ -1061,7 +1211,7 @@ namespace SpaceHunter
         }
 
         // ~\.claude, and what sits beside it with the same name: ~\.claude.json, ~\.vscode-insiders
-        static readonly string[] HomeNames = { ".claude", ".codex", ".gemini", ".cursor", ".vscode", ".config", ".copilot", ".continue", ".aider", ".windsurf", ".codeium", ".antigravity", ".agents",
+        static readonly string[] HomeNames = { ".augment", ".amazonq", ".crush", ".hermes", ".openhands", ".vibe", ".zencoder", ".tabnine", ".codebuddy", ".iflow", ".plandex", ".mcp", ".n8n", ".pi", ".void", ".cagent", ".comate", ".claude", ".codex", ".gemini", ".cursor", ".vscode", ".config", ".copilot", ".continue", ".aider", ".windsurf", ".codeium", ".antigravity", ".agents",
             ".openclaw", ".clawdbot", ".moltbot", ".moldbot", ".molten-glass", ".kiro", ".trae", ".roo", ".cline", ".kilo", ".kilocode", ".qwen", ".grok", ".factory", ".junie", ".devin", ".opencode", ".goose",
             ".amp", ".muse", ".manus", ".warp", ".ollama", ".lmstudio", ".jan", ".local" };   // .local: Muse Code, OpenCode and Kilo keep their chats there, on Windows too
         static bool IsHomeSettings(string p)
@@ -1073,6 +1223,19 @@ namespace SpaceHunter
             if (HomeNames.Any(n => top.Equals(n, StringComparison.OrdinalIgnoreCase) || top.StartsWith(n + ".", StringComparison.OrdinalIgnoreCase) || top.StartsWith(n + "-", StringComparison.OrdinalIgnoreCase))) return true;
             // single settings files right in the profile: .gitconfig, .git-credentials, .npmrc, Windows' own NTUSER.DAT
             return p.Length == h.Length + 1 + top.Length && (top.StartsWith(".") || top.StartsWith("NTUSER", StringComparison.OrdinalIgnoreCase)) && File.Exists(p);
+        }
+
+        // A portable browser or a whole Linux disk, outside AppData: its own files give it away, up to four folders down.
+        static bool HoldsBrowser(string p)
+        {
+            var next = new Queue<KeyValuePair<string, int>>(); next.Enqueue(new KeyValuePair<string, int>(p, 0));
+            for (int seen = 0; next.Count > 0 && seen < 3000; seen++)
+            {
+                var at = next.Dequeue();
+                if (new[] { "Login Data", "logins.json", "key4.db", "ext4.vhdx" }.Any(f => File.Exists(Path.Combine(at.Key, f)))) return true;
+                if (at.Value < 4) try { foreach (var d in new DirectoryInfo(at.Key).EnumerateDirectories()) if ((d.Attributes & FileAttributes.ReparsePoint) == 0) next.Enqueue(new KeyValuePair<string, int>(d.FullName, at.Value + 1)); } catch { }
+            }
+            return false;
         }
 
         // Can a folder from the Storage map be added to the cleanup list? Never a drive, Windows, Program Files,
@@ -1116,6 +1279,7 @@ namespace SpaceHunter
             if (parent == null || parent.TrimEnd('\\').Length <= 2) { why = "likely your own files (made right on the drive)"; return false; }
             if (Keep.IsBuiltIn(p)) { why = "it's Space Hunter's own folder"; return false; }
             why = AppDataRefusal(p, look); if (why != null) return false;
+            if (look && HoldsBrowser(p)) { why = "it holds a browser's saved logins"; return false; }
             if (Keep.IsKept(p)) { why = "it's a protected folder"; return false; }
             if (!existing && Custom.All.Any(c => Under(p, Norm(c)))) { why = "it's already on the cleanup list"; return false; }
             return true;
@@ -1142,16 +1306,17 @@ namespace SpaceHunter
         // Each item is two files in the drive's $Recycle.Bin folder: $R... (the file or folder) and $I... (its original
         // name). Whatever can't go this way (a file in use, a drive this can't open) is left to Windows' own call.
         // onlyUnder (test hook): only items deleted from under that folder, and never Windows' own call
-        public static void EmptyBin(Counter cnt, string onlyUnder = null)
+        // only: just these entries (their $I files), everything else stays
+        public static void EmptyBin(Counter cnt, string onlyUnder = null, HashSet<string> only = null)
         {
             string sid = null;
             try { sid = WindowsIdentity.GetCurrent().User.Value; } catch { }
             var none = new HashSet<string>();
             if (sid != null)
-                foreach (var drive in FixedDrives())
+                foreach (var dir in only != null ? SpaceHunter.Bin.Dirs() : FixedDrives().Select(d => d.RootDirectory.FullName.TrimEnd('\\') + @"\$Recycle.Bin\" + sid))
                 {
-                    string dir = drive.RootDirectory.FullName.TrimEnd('\\') + @"\$Recycle.Bin\" + sid;
                     string[] infos; try { infos = Directory.GetFiles(dir, "$I*"); } catch { continue; }
+                    if (only != null) infos = infos.Where(only.Contains).ToArray();
                     Parallel.ForEach(infos, new ParallelOptions { MaxDegreeOfParallelism = 6 }, info =>
                     {
                         if (cnt.Cancel) return;
@@ -1181,13 +1346,13 @@ namespace SpaceHunter
                             if (gone) { try { File.Delete(info); } catch { } }
                             if (cnt.OnItem != null) cnt.OnItem("Recycle Bin: " + was, freed, gone);
                         }
-                        catch (FileNotFoundException) { if (onlyUnder == null) try { File.Delete(info); } catch { } }   // a name card with nothing behind it
+                        catch (FileNotFoundException) { if (onlyUnder == null && only == null) try { File.Delete(info); } catch { } }   // a name card with nothing behind it
                         catch { }
                     });
                 }
             // anything left: Windows' own call, counted from before and after
             var left = new SHQUERYRBINFO(); left.cbSize = Marshal.SizeOf(typeof(SHQUERYRBINFO));
-            if (onlyUnder == null && !cnt.Cancel && SHQueryRecycleBin(null, ref left) == 0 && left.i64NumItems > 0)
+            if (onlyUnder == null && only == null && !cnt.Cancel && SHQueryRecycleBin(null, ref left) == 0 && left.i64NumItems > 0)
             {
                 cnt.Current = "Emptying the Recycle Bin";
                 if (SHEmptyRecycleBin(IntPtr.Zero, null, 7) == 0) { cnt.Files += left.i64NumItems; cnt.Bytes += left.i64Size; }
@@ -1223,7 +1388,7 @@ namespace SpaceHunter
     class RecycleBatch
     {
         readonly Counter cnt;
-        class One { public string Path; public long Size, Files = 1; public Action Else; }   // Else: a folder that can't go as one
+        class One { public string Path; public long Size, Full, Files = 1; public Action Else; }   // Else: a folder that can't go as one
         readonly List<One> pending = new List<One>();
         public bool InOrder;
         public RecycleBatch(Counter c) { cnt = c; }
@@ -1249,7 +1414,8 @@ namespace SpaceHunter
             bool ok = h + size <= Engine.BinLimit(path); held[root] = ok ? h + size : h; return ok;
         }
 
-        public void Add(string path, long size)
+        // full: the size Windows holds against the bin's limit, holes included
+        public void Add(string path, long size, long full)
         {
             if (path.Length >= 260)
             {
@@ -1265,27 +1431,27 @@ namespace SpaceHunter
             }
             // a file bigger than the Recycle Bin can hold would be deleted for good by Windows: keep it instead
             long limit = Engine.BinLimit(path);
-            if (size > limit)
+            if (full > limit)
             {
                 cnt.Skipped++;
-                if (cnt.OnNote != null) cnt.OnNote("kept, too big for the Recycle Bin (" + Engine.Fmt(size) + "): " + path);
+                if (cnt.OnNote != null) cnt.OnNote("kept, too big for the Recycle Bin (" + Engine.Fmt(full) + "): " + path);
                 return;
             }
-            if (Engine.InUse(path)) { busy.Add(new One { Path = path, Size = size }); return; }
-            if (!Fits(path, size))
+            if (Engine.InUse(path)) { busy.Add(new One { Path = path, Size = size, Full = full }); return; }
+            if (!Fits(path, full))
             {
                 cnt.Skipped++;
                 if (cnt.OnNote != null) cnt.OnNote("kept, the Recycle Bin is full (empty it, then clean again): " + path);
                 return;
             }
-            pending.Add(new One { Path = path, Size = size });
+            pending.Add(new One { Path = path, Size = size, Full = full });
             if (pending.Count >= batch) Flush();
         }
 
         // A whole folder as one item. False: not possible as one. If something in it turns out to be open, instead runs.
-        public bool AddFolder(string path, long size, long files, Action instead)
+        public bool AddFolder(string path, long size, long full, long files, Action instead)
         {
-            if (path.Length >= 248 || !HasBin(path) || size > Engine.BinLimit(path) || !Fits(path, size)) return false;
+            if (path.Length >= 248 || !HasBin(path) || full > Engine.BinLimit(path) || !Fits(path, full)) return false;
             pending.Add(new One { Path = path, Size = size, Files = files, Else = instead });
             if (pending.Count >= batch) Flush();
             return true;
@@ -1297,7 +1463,7 @@ namespace SpaceHunter
         {
             Flush();
             var again = busy.ToList(); busy.Clear();
-            foreach (var o in again) { if (cnt.Cancel) return; if (Engine.InUse(o.Path)) Done(o, false); else Add(o.Path, o.Size); }
+            foreach (var o in again) { if (cnt.Cancel) return; if (Engine.InUse(o.Path)) Done(o, false); else Add(o.Path, o.Size, o.Full); }
             Flush();
             foreach (var o in busy) Done(o, false);
             busy.Clear();
@@ -1334,7 +1500,7 @@ namespace SpaceHunter
 
         void Done(One o, bool ok)
         {
-            if (ok) { cnt.Files += o.Files; cnt.Recycled += o.Files; cnt.RecycledBytes += o.Size; } else cnt.Skipped++;
+            if (ok) { LastClean.Sent(o.Path); cnt.Files += o.Files; cnt.Recycled += o.Files; cnt.RecycledBytes += o.Size; } else cnt.Skipped++;
             if (cnt.OnItem != null) cnt.OnItem(o.Else != null ? o.Path + "\\ (" + o.Files.ToString("N0") + " files)" : o.Path, ok ? -o.Size - 1 : o.Size, ok);   // negative size = went to the bin
         }
 
@@ -1364,6 +1530,36 @@ namespace SpaceHunter
     }
 
     // Files and folders the user chose to keep: never shown, counted or cleaned.
+    // Where a cleanup folder really is, when a folder above it is a link (say, .cache moved to another disk).
+    static class Links
+    {
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string p, uint access, uint share, IntPtr sec, uint how, uint flags, IntPtr t);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        static extern uint GetFinalPathNameByHandleW(Microsoft.Win32.SafeHandles.SafeFileHandle h, System.Text.StringBuilder s, uint n, uint flags);
+        static volatile Dictionary<string, string> moved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        // Null when it is where it says. Remembered, so protected folders are known by either name.
+        public static string Real(string root)
+        {
+            root = Engine.Plain(root).TrimEnd('\\'); string real = null;
+            try
+            {
+                using (var h = CreateFileW(root, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero))
+                    if (!h.IsInvalid) { var s = new System.Text.StringBuilder(4096); uint n = GetFinalPathNameByHandleW(h, s, 4096, 0); if (n > 0 && n < 4096) { real = s.ToString(); real = real.StartsWith(@"\\?\UNC\") ? @"\\" + real.Substring(8) : real.StartsWith(@"\\?\") ? real.Substring(4) : real; } }
+            }
+            catch { }
+            if (real != null && real.Equals(root, StringComparison.OrdinalIgnoreCase)) real = null;
+            lock (typeof(Links)) { string was; moved.TryGetValue(root, out was); if (was != real) { var d = new Dictionary<string, string>(moved, StringComparer.OrdinalIgnoreCase); if (real == null) d.Remove(root); else d[root] = real; moved = d; } }
+            return real;
+        }
+        public static string Map(string path)
+        {
+            var m = moved; if (m.Count == 0) return null;
+            foreach (var k in m) if (path.Equals(k.Key, StringComparison.OrdinalIgnoreCase) || path.StartsWith(k.Key + "\\", StringComparison.OrdinalIgnoreCase)) return k.Value + path.Substring(k.Key.Length);
+            return null;
+        }
+    }
+
     static class Keep
     {
         static readonly StoredList list = new StoredList("keep.txt");
@@ -1408,11 +1604,12 @@ namespace SpaceHunter
         {
             path = Engine.Plain(path);
             if (Unread || IsBuiltIn(path)) return true;
+            string real = Links.Map(path); if (real != null && list.Now.Any(k => real.Equals(k, StringComparison.OrdinalIgnoreCase) || real.StartsWith(k + "\\", StringComparison.OrdinalIgnoreCase))) return true;
             foreach (var k in list.Now)
                 if (path.Equals(k, StringComparison.OrdinalIgnoreCase) || path.StartsWith(k + "\\", StringComparison.OrdinalIgnoreCase)) return true;
             return false;
         }
-        public static bool HasKeptInside(string folder) { return Unread || list.Now.Any(k => k.StartsWith(folder.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)); }
+        public static bool HasKeptInside(string folder) { string real = Links.Map(Engine.Plain(folder)); return Unread || real != null && list.Now.Any(k => k.StartsWith(real.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)) || list.Now.Any(k => k.StartsWith(folder.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)); }
     }
 
     // One of your lists, a line for each folder. When the file is there but can't be read, that is remembered and tried
@@ -1457,6 +1654,11 @@ namespace SpaceHunter
         static StoredList Kept { get { if (!loaded) lock (once) if (!loaded) { kept.Load(); loaded = true; } return kept; } }
         public static bool SkipUnread { get { return Kept.Unread; } }
         public static HashSet<string> Skip { get { return new HashSet<string>(Kept.Now, StringComparer.OrdinalIgnoreCase); } }
+        // Stop keeping whatever covers these: the things themselves, or a folder around them that was kept whole.
+        public static void Release(IEnumerable<string> paths)
+        {
+            var l = paths.ToList(); foreach (var k in Skip) if (l.Any(p => p.Equals(k, StringComparison.OrdinalIgnoreCase) || p.StartsWith(k.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase))) SetSkipped(k, false);
+        }
         public static bool IsSkipped(string path, HashSet<string> set)
         {
             if (set == null || set.Count == 0) return false;
@@ -1555,9 +1757,10 @@ namespace SpaceHunter
                     var c = cats.FirstOrDefault(x => x.Id == p[0]);
                     if (c == null) continue;
                     if (lines[0] != "v4" || c.Id != "prefetch") c.Checked = p[1] == "1" && c.Remembered;   // what could be work is ticked for one clean, never remembered. Prefetch joined Quick clean in v5: an older "off" was only its old default
-                    int m; if (int.TryParse(p[2], out m) && m >= 0) c.AgeMinutes = c.AgeChoice ? m : 0;   // no age on caches
+                    int m; if (int.TryParse(p[2], out m) && m >= 0) c.AgeMinutes = c.AgeChoice ? Math.Min(m, 3650 * Engine.Day) : 0;   // no age on caches
+                    if (c.AgeChoice && !c.Remembered && c.AgeMinutes < Engine.Day && c.DefaultAgeMinutes >= Engine.Day) c.AgeMinutes = c.DefaultAgeMinutes;   // what may be work: reaching into the last day is for one sitting, never remembered
                     // field 4 (an old per-item Recycle Bin choice) is ignored: the confirm window decides now
-                    int la; if (p.Length >= 5 && int.TryParse(p[4], out la) && la > 0) c.LastAge = la;
+                    int la; if (p.Length >= 5 && int.TryParse(p[4], out la) && la > 0) c.LastAge = Math.Min(la, 3650 * Engine.Day);
                 }
             }
             catch { }

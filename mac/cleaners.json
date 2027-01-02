@@ -2,7 +2,7 @@
   "about": "Space Hunter's cleanup items for macOS. Each item is one row in the app. See CONTRIBUTING.md for every field.",
   "items": [
     {
-      "id": "temp",
+      "id": "temp", "elsewhere": "aitemp",
       "name": "Temporary files",
       "level": "safe", "comesBack": true,
       "age": "1h",
@@ -197,7 +197,7 @@
       "after": "The next install downloads again."
     },
     {
-      "id": "uv",
+      "id": "uv", "linked": true,
       "name": "uv download cache",
       "level": "safe", "comesBack": true,
       "age": "0",
@@ -255,16 +255,28 @@
         "~/Library/Application Support/Claude*/vm_bundles",
         "~/Library/Application Support/Claude*/*/vm_bundles"
       ],
-      "short": "Re-downloads (~10 GB) when next needed",
+      "short": "Claude downloads it again when it opens",
       "plain": "For Claude Cowork.",
+      "backWith": ["~/Library/Application Support/Claude*/Preferences"],
       "used": "claudevm.bundle/sessiondata.img|Its work disk last changed",
-      "keep": "Fine to delete if you don't use Cowork, but Claude may download it again. Its work disk always stays.",
-      "names": {"claudevm.bundle": "Cowork's virtual computer|The system Claude runs its tasks in", "rootfs.img": "Its system disk|Downloads again", "rootfs.img.zst": "The system disk, as downloaded", "sessiondata.img": "Its work disk|May hold your files: stays"},
+      "keep": "You haven't opened Claude for a month. If you open it again, it downloads this again.",
+      "names": {"claudevm.bundle": "Cowork's virtual computer|Claude downloads it again", "rootfs.img": "Its system disk|Downloads again", "rootfs.img.zst": "The system disk, as downloaded", "sessiondata.img": "Its work disk|May hold your files: stays"},
       "what": "Some AI desktop apps run agent tasks inside a Linux virtual machine (for example Claude's Cowork).",
-      "deletes": "The virtual computer's system files. Its work disk is never touched.",
-      "safe": "Yes, but costly: the app downloads the system again, often at its next start. The work disk, which may hold files a task left inside, always stays. Quit the app first: a Mac lets files be deleted while an app is using them.",
-      "after": "The first agent task afterwards waits for the download.",
+      "deletes": "The virtual computer's system files. Its work disk stays unless you tick it yourself.",
+      "safe": "Yes, but costly: the app downloads the system again, usually the next time it opens. The work disk, which may hold files a task left inside, stays unless you tick it yourself. Quit the app first: a Mac lets files be deleted while an app is using them.",
+      "after": "Claude downloads it again, usually the next time it opens, and the space fills up again.",
       "keepInside": ["sessiondata.img", "sessiondata.vhdx"]
+    },
+    {
+      "id": "streaming", "name": "Streaming caches (Stremio, Apple Music)", "level": "review", "comesBack": true, "age": "0",
+      "paths": ["~/Library/Application Support/stremio-server/stremio-cache", "~/Library/Caches/com.apple.Music/SubscriptionPlayCache"],
+      "short": "Streams again next time",
+      "plain": "Parts of films and songs these apps saved while you played them.",
+      "keep": "Comes back as you watch and listen.",
+      "what": "Stremio keeps the video it streamed, and Apple Music keeps songs it played, so they start quicker next time.",
+      "deletes": "Those saved copies. Your library, playlists and watch list stay.",
+      "safe": "Yes. Close the apps first.",
+      "after": "The same film or song streams from the internet again."
     },
     {
       "id": "hf",
@@ -280,7 +292,8 @@
         "xet": "Download cache"
       },
       "what": "AI models and datasets downloaded by Python tools (Hugging Face, PyTorch). Some are many GB each.",
-      "deletes": "Everything in those model caches.",
+      "keepLike": "/checkpoints/(?!.*-[0-9a-f]{8,}\\.(pth|pt|th|zip)$).+$",
+      "deletes": "Everything in those model caches, but for checkpoints that don't look downloaded: those may be models you trained, so they stay until you tick them.",
       "safe": "Only if you don't need them offline.",
       "after": "Scripts download them again."
     },
@@ -331,10 +344,10 @@
       "deletes": "~/Library/Caches/ms-playwright.",
       "safe": "Yes, if no automation is running.",
       "after": "Tools download the browsers again when needed.",
-      "keepInside": ["mcp-*"]
+      "keepInside": ["mcp-*", "ud-*"]
     },
     {
-      "id": "pnpm",
+      "id": "pnpm", "linked": true,
       "name": "pnpm package store",
       "level": "review", "comesBack": true,
       "age": "0",
@@ -406,7 +419,8 @@
       "plain": "Downloads for Rust projects.",
       "keep": "Comes back by itself on the next build.",
       "what": "Cargo keeps every crate it downloaded, both packed and unpacked.",
-      "deletes": "The registry cache, unpacked sources and git checkouts. Installed tools in ~/.cargo/bin are kept.",
+      "keepLike": "/git/checkouts/",
+      "deletes": "The registry cache and unpacked sources. Git checkouts can hold your own edits, so they stay until you tick them. Installed tools in ~/.cargo/bin are kept.",
       "safe": "Yes.",
       "after": "The next build downloads crates again and needs internet."
     },
@@ -427,7 +441,7 @@
       "after": "The next build downloads modules again and needs internet."
     },
     {
-      "id": "conda",
+      "id": "conda", "linked": true,
       "name": "conda package cache",
       "level": "review", "comesBack": true,
       "age": "0",
@@ -517,7 +531,7 @@
     {
       "id": "transcripts",
       "view": "chats",
-      "name": "Old AI chats (Claude Code, Codex)",
+      "name": "AI chats (Claude Code, Codex)",
       "level": "caution",
       "age": "14d",
       "paths": [
@@ -536,11 +550,11 @@
       "keep": "Check first. They go to the Trash, so you can still put them back.",
       "what": "AI coding agents such as Claude Code (~/.claude) and Codex (~/.codex) save every conversation, sub-tasks and big tool outputs, plus checkpoints for undo.",
       "deletes": "Conversation and checkpoint files not changed within the age you set. Agents' memory folders (such as Claude's memory) are always skipped.",
-      "safe": "Only for conversations you'll never reopen. Recent ones are protected by the age rule.",
+      "safe": "Only for conversations you'll never reopen. Recent ones are listed apart and never ticked for you; chats used in the last hour always stay.",
       "after": "Those conversations can't be resumed or rewound."
     },
     {
-      "id": "scratch",
+      "id": "scratch", "view": "sessions",
       "name": "Folders from old AI chats (Claude)",
       "level": "caution",
       "kind": "subfolders",
@@ -553,20 +567,41 @@
       "plain": "Files from Claude chats that weren't tied to a folder.",
       "keep": "Check first. Some may be your work. It goes to the Trash, so you can still put it back.",
       "what": "When an AI agent session starts without a chosen folder (for example a Claude 'No folder' session), the app makes a private folder for it.",
-      "deletes": "Whole session folders where nothing changed within the age you set.",
+      "deletes": "Whole session folders where nothing has changed within the age you set, and newer ones you tick yourself.",
       "safe": "CAREFUL: these can hold real work. Check the folders below, or keep the ones you want.",
       "after": "They go to the Trash, so you can put them back until you empty it. Move anything you want into a real folder first."
     },
     {
-      "id": "aitemp", "name": "AI tools' working files (Temp)", "level": "caution", "age": "14d", "kind": "subfolders",
+      "id": "aitemp", "view": "sessions", "name": "AI tools' working files (Temp)", "level": "caution", "age": "14d", "kind": "subfolders",
       "paths": ["$TMPDIR/claude*", "$TMPDIR/codex*", "$TMPDIR/gemini*", "$TMPDIR/cursor*", "$TMPDIR/antigravity*", "$TMPDIR/windsurf*", "$TMPDIR/copilot*", "$TMPDIR/opencode*", "$TMPDIR/openclaw*", "$TMPDIR/aider*", "$TMPDIR/goose*", "$TMPDIR/kiro*", "$TMPDIR/cline*", "$TMPDIR/roo-*", "$TMPDIR/kilo*", "$TMPDIR/qwen*", "$TMPDIR/amp-*", "$TMPDIR/trae*", "$TMPDIR/muse-*", "$TMPDIR/manus*", "$TMPDIR/devin*", "$TMPDIR/grok*", "$TMPDIR/droid-*", "$TMPDIR/factory-*", "$TMPDIR/junie*", "$TMPDIR/warp-*", "$TMPDIR/zed-*", "$TMPDIR/playwright-mcp*"],
       "short": "May hold real work",
-      "plain": "Scripts, pictures and drafts AI tools made in the temporary folder while working.",
+      "plain": "Scripts, pictures and drafts AI tools made in the temporary folder. The chats themselves stay.",
       "keep": "Check first. Some may be your work. It goes to the Trash, so you can still put it back.",
       "what": "AI agents such as Claude Code or Codex work in the temporary folder. Most of it is scratch, but a script or picture you never saved elsewhere may live only there.",
-      "deletes": "Whole chat folders where nothing has changed within the age you set.",
+      "deletes": "Whole chat folders where nothing has changed within the age you set, and newer ones you tick yourself.",
       "safe": "CAREFUL: these can hold real work. Open the folders below and check first, or keep the ones you want.",
       "after": "They go to the Trash, so you can put them back until you empty it."
+    },
+    {
+      "id": "airecordings", "view": "sessions", "name": "Browser recordings by AI (Antigravity)", "level": "caution", "age": "14d", "kind": "subfolders",
+      "paths": ["~/.gemini/antigravity*/browser_recordings"],
+      "short": "You can't replay those browser sessions",
+      "plain": "Pictures Antigravity took of its own browser while it worked.",
+      "keep": "Doesn't come back. It goes to the Trash, so you can still put it back.",
+      "what": "When Antigravity's AI uses a browser, it saves a picture of every step so you can replay what it did.",
+      "deletes": "Whole sessions where nothing has changed within the age you set, and newer ones you tick yourself.",
+      "safe": "Usually. Your chats and your code are kept elsewhere.",
+      "after": "Those browser sessions can't be replayed once you empty the Trash."
+    },
+    {
+      "id": "frames", "name": "Video render leftovers", "level": "caution", "kind": "frames", "age": "0",
+      "short": "The finished videos stay",
+      "plain": "The numbered pictures a video was put together from, left in your project folders.",
+      "keep": "The videos stay. Keep these if you still want to re-cut without rendering again.",
+      "what": "Programs that make videos (Remotion, Blender, ffmpeg, AI tools) often save every frame as a picture first, then join them. The pictures stay behind and can be far bigger than the video.",
+      "deletes": "Only runs of 100 or more numbered pictures of one size, with no gaps and no camera data, where a video was made after them nearby. Runs without one go only if you tick them. Every other file in the folder stays.",
+      "safe": "Check first: open the folder and play the video. Photos are never offered. Frames with no finished video are held back: they go only if you tick them.",
+      "after": "They go to the Trash. After you empty it, you'd have to render again to get them back."
     },
     {
       "id": "maildownloads",

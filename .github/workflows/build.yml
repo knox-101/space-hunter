@@ -60,6 +60,11 @@ jobs:
           shot temp --example --open temp --fold 1
           shot chats --example --open transcripts
           shot disks --example --disks 5 --tick trash --open risk
+          shot held --example --open transcripts --pick transcripts --wide
+          shot frames --example --open frames --pick frames
+          shot trash --example --open trash --binned
+          shot confirm --example --tick scratch,frames --show confirm
+          shot storage --example --show storage --grew
           exit $bad
       - name: Zip the app
         working-directory: mac/build

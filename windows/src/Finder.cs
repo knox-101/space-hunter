@@ -21,6 +21,7 @@ namespace SpaceHunter
         readonly TreeMapView map;
         readonly PathBar pathBar = new PathBar { Dock = DockStyle.Top };
         readonly DriveKey driveKey = new DriveKey();
+        readonly GrewLine grew = new GrewLine { Visible = false };
         DrivePicker picker;
         public bool OpenDrivesOnStart;   // test hook
         public int DrillDepth;           // test hook: open the biggest folder this many levels down
@@ -52,6 +53,9 @@ namespace SpaceHunter
             var keys = new Panel { Dock = DockStyle.Top, Height = Theme.D(60), BackColor = Theme.Chassis };
             driveKey.Location = Theme.P(18, 12);
             keys.Controls.Add(driveKey);   // going up and "open in Explorer" live in the path bar, beside the folder they act on
+            keys.Controls.Add(grew); grew.Open += (s, e) => Go((FolderNode)s);
+            keys.Resize += (s, e) => { grew.Location = new Point(driveKey.Right + Theme.D(20), Theme.D(10)); grew.Size = new Size(Math.Max(0, keys.Width - grew.Left - Theme.D(18)), Theme.D(42)); };
+            driveKey.SizeChanged += (s, e) => { grew.Left = driveKey.Right + Theme.D(20); grew.Width = Math.Max(0, keys.Width - grew.Left - Theme.D(18)); };
             pathBar.Height = Theme.D(46);
             hint.Dock = DockStyle.Bottom; hint.Height = Theme.D(30); hint.Padding = Theme.Pad(20, 7, 0, 0); hint.Font = Theme.Sans(9f); hint.ForeColor = Theme.Muted; hint.UseMnemonic = false;
             hint.Text = "“Add to list” puts a folder or file in Deep clean, unticked. Nothing here deletes anything.";
@@ -102,7 +106,7 @@ namespace SpaceHunter
         {
             if (scanning) return;
             scanning = true; drive = path; cur = null; list.SetNode(null); map.SetNode(null, 0); pathBar.SetNode(null);
-            target = 0;
+            target = 0; grew.Put(null, DateTime.MinValue);
             try { if (path.TrimEnd('\\').Length <= 2) { var di = new DriveInfo(path); target = di.TotalSize - di.TotalFreeSpace; } } catch { }
             driveKey.Drive = DriveChoice.All().FirstOrDefault(d => (path.TrimEnd('\\') + "\\").StartsWith(d.Root, StringComparison.OrdinalIgnoreCase));
             driveKey.Enabled = false;
@@ -110,12 +114,13 @@ namespace SpaceHunter
             tick.Start(); head.Invalidate();
             var t = new Thread(() =>
             {
-                var n = BigFolders.Scan(path);
+                var n = BigFolders.Scan(path); DateTime since = DateTime.MinValue; List<Growth> more = null;
+                if (!BigFolders.Cancel && path.TrimEnd('\\').Length <= 2 && n.Size > 0) more = Grew.Since(n, out since);   // whole drives only, and only when it got to the end
                 try
                 {
                     BeginInvoke((Action)(() =>
                     {
-                        scanning = false; tick.Stop(); Go(n); driveKey.Enabled = true;
+                        scanning = false; tick.Stop(); Go(n); driveKey.Enabled = true; grew.Put(more, since);
                         for (int d = 0; d < DrillDepth && cur.Kids.Count > 0; d++) Go(cur.Kids[0]);
                         if (OpenDrivesOnStart) { OpenDrivesOnStart = false; OpenDrives(); return; }
                         if (SnapshotPath != null) { Program.Snap(this, SnapshotPath); Close(); }

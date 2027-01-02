@@ -88,9 +88,9 @@ namespace SpaceHunter
         }
 
         static readonly string[] BuiltIn = {
-            "Documents, Desktop, Pictures, Videos, Music, Favorites and OneDrive",
+            "Documents, Desktop, Pictures, Videos, Music, Favorites and OneDrive (only long runs of numbered pictures made for a video can be cleaned, and only if you tick them)",
             "Downloads (only old installers and archives can be cleaned, and only if you tick that item)",
-            "Your code and project folders (source, Projects)",
+            "Your code and project folders (source, Projects; the same exception)",
             "Keys and sign-in settings (.ssh, .gnupg, .aws, .azure, .kube, .docker)",
             "AI agents' memory folders (for example Claude Code's memory)",
             "Windows itself (only its temp, cache and log folders are cleaned)",

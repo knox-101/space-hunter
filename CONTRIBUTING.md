@@ -32,8 +32,11 @@ adding items for niche apps never clutters the list for anyone else.
 | `id` | yes | Short, unique and lowercase. Saved settings are keyed by it, so never rename one. |
 | `name` | yes | The row title. Name the kind of thing, and give products as examples: "IDE caches & logs (e.g. JetBrains)". |
 | `level` | yes | `safe`: rebuilds itself, nothing personal (ticked at start). `review`: comes back only by re-downloading, or is history. `caution`: can hold the user's own work or history. |
+| `backWith` | no | Files an app writes every time it opens. If one changed in the last 30 days, the app would only download this item again, so it isn't offered. |
+| `elsewhere` | no | Another item's `id`. Folders that item offers inside this one's are left to it, so nothing is listed or counted twice. |
+| `view` | no | `chats`: AI chats by name. `sessions`: one folder per AI chat, named by its chat; newer ones are listed apart and can be ticked by hand. |
 | `comesBack` | no | `true` only when everything in the item comes back by itself (caches, downloads, rebuilt files). Without it the item counts as someone's work: never ticked at start or remembered, and it goes to the Recycle Bin or Trash. Every `safe` item needs it. |
-| `kind` | no | `contents` (default): files inside the folders. `subfolders`: whole sub-folders, each judged by its newest file. Special kinds: `run-history`, `recycle-bin`, `windows-old` (Windows), `trash` (Mac). |
+| `kind` | no | `contents` (default): files inside the folders. `subfolders`: whole sub-folders, each judged by its newest file. Special kinds: `run-history`, `recycle-bin`, `windows-old`, `frames` (numbered pictures a finished video was made from) (Windows), `trash` (Mac). |
 | `age` | yes | Only files untouched this long are cleaned: `"0"` (everything), `"30m"`, `"1h"`, `"14d"`. Use an hour or more for folders apps write to while running. |
 | `admin` | no | Windows only: `true` for folders inside Windows or ProgramData that need administrator rights. |
 | `paths` | yes* | The folders. Windows: `%LOCALAPPDATA%`, `%APPDATA%`, `%USERPROFILE%`, `%PROGRAMDATA%`, `%WINDIR%`, `%SYSTEMDRIVE%`, `%PROGRAMFILES%`, `%PROGRAMFILES(X86)%`, `%TEMP%`. Mac: `~/...` and `$TMPDIR`. A `*` matches one folder level, e.g. `...\User Data\*\Cache`. |

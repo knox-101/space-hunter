@@ -17,17 +17,25 @@ namespace SpaceHunter
 
     static class Bin
     {
-        // Every disk keeps its own bin. False when one of them couldn't be read.
-        public static bool Read(List<BinItem> into)
+        public static string TestDir;   // test hook: a made-up bin instead of the real ones
+
+        // Your own bin on every disk.
+        public static List<string> Dirs()
         {
-            string sid; try { sid = WindowsIdentity.GetCurrent().User.Value; } catch { return false; }
-            bool ok = true;
+            var l = new List<string>(); if (TestDir != null) { l.Add(TestDir); return l; }
+            string sid; try { sid = WindowsIdentity.GetCurrent().User.Value; } catch { return l; }
             foreach (var d in DriveInfo.GetDrives())
             {
                 try { if (d.DriveType != DriveType.Fixed && d.DriveType != DriveType.Removable || !d.IsReady) continue; } catch { continue; }
-                string dir = d.Name + @"$Recycle.Bin\" + sid;
-                if (Directory.Exists(dir)) ok &= ReadDir(dir, into);
+                string dir = d.Name + @"$Recycle.Bin\" + sid; if (Directory.Exists(dir)) l.Add(dir);
             }
+            return l;
+        }
+
+        // False when one of them couldn't be read.
+        public static bool Read(List<BinItem> into)
+        {
+            bool ok = true; foreach (var dir in Dirs()) ok &= ReadDir(dir, into);
             return ok;
         }
 
@@ -53,6 +61,9 @@ namespace SpaceHunter
 
     class BinList : Canvas
     {
+        float Top { get { return ours != null && ours.Count > 0 ? 62 : 0; } }   // the last clean's own line
+        List<Binned> ours; string told; RectangleF backBox, onlyBox;
+        public event EventHandler Changed;   // something was put back, or emptied
         const float BarH = 32, RowH = 42, TailH = 30; const int First = 12;
         readonly Font fDo = Theme.CBold(11f), fName = Theme.CSans(9.75f), fSize = Theme.CSans(8.75f), fSub = Theme.CSans(8.25f), fUp = Theme.CSemi(9.5f);
         List<BinItem> items; bool all, whole = true; int token; RectangleF openBox, moreBox; string hot;
@@ -66,20 +77,20 @@ namespace SpaceHunter
             new Thread(() =>
             {
                 var got = new List<BinItem>(); bool ok = false; try { ok = Bin.Read(got); } catch { }
-                got = got.OrderByDescending(i => i.Size).ToList();
-                try { BeginInvoke((Action)(() => { if (my != token) return; items = got; whole = ok; Fit(); })); } catch { }
+                got = got.OrderByDescending(i => i.Size).ToList(); var mine = LastClean.Busy ? new List<Binned>() : LastClean.Still();
+                try { BeginInvoke((Action)(() => { if (my != token) return; items = got; whole = ok; ours = mine; if (mine.Count > 0) told = null; Fit(); })); } catch { }
             }) { IsBackground = true }.Start();
         }
         int Shown { get { return items == null ? 0 : all ? Math.Min(items.Count, 300) : items.Count <= First + 2 ? items.Count : First; } }
         void Fit()
         {
             bool tail = items != null && items.Count > Shown;
-            Height = Theme.D((int)(BarH + RowH * Shown + (tail ? TailH : 0) + (Shown == 0 ? TailH : 0) + 6)); Invalidate(); if (Resized != null) Resized(this, EventArgs.Empty);
+            Height = Theme.D((int)(Math.Max(Top, told != null ? 30 : 0) + BarH + RowH * Shown + (tail ? TailH : 0) + (Shown == 0 ? TailH : 0) + 6)); Invalidate(); if (Resized != null) Resized(this, EventArgs.Empty);
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
         {
-            string h = openBox.Contains(X(e), Y(e)) ? "open" : moreBox.Contains(X(e), Y(e)) ? "more" : null;
+            string h = openBox.Contains(X(e), Y(e)) ? "open" : backBox.Contains(X(e), Y(e)) ? "back" : onlyBox.Contains(X(e), Y(e)) ? "only" : moreBox.Contains(X(e), Y(e)) ? "more" : null;
             if (h != hot) { hot = h; Cursor = h != null ? Cursors.Hand : Cursors.Default; Invalidate(); }
         }
         protected override void OnMouseLeave(EventArgs e) { hot = null; Invalidate(); }
@@ -87,6 +98,19 @@ namespace SpaceHunter
         {
             if (openBox.Contains(X(e), Y(e))) { try { Process.Start("explorer.exe", "shell:RecycleBinFolder"); } catch { } }
             else if (moreBox.Contains(X(e), Y(e))) { all = true; Fit(); }
+            else if (backBox.Contains(X(e), Y(e))) Do(() => LastClean.PutBack().Say());
+            else if (onlyBox.Contains(X(e), Y(e)) && Ask.OnlyThese(FindForm(), ours)) Do(() => Engine.Fmt(LastClean.EmptyThese()) + " freed. The rest of your bin is as it was");
+        }
+
+        void Do(Func<string> what)
+        {
+            if (LastClean.Busy) return; LastClean.Busy = true; ours = null; told = "Working\u2026"; Fit();
+            new Thread(() =>
+            {
+                string say; try { say = what(); } catch { say = "That didn't work. Use \u201cOpen to restore\u201d below"; }
+                LastClean.Busy = false;
+                try { BeginInvoke((Action)(() => { told = say; if (Changed != null) Changed(this, EventArgs.Empty); Open(false); })); } catch { }
+            }) { IsBackground = true }.Start();
         }
 
         void Link(Graphics g, string t, RectangleF r, bool on)
@@ -97,12 +121,21 @@ namespace SpaceHunter
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            var g = Begin(e); g.Clear(Theme.Pane); float w = LW; openBox = moreBox = RectangleF.Empty;
+            var g = Begin(e); g.Clear(Theme.Pane); float w = LW; openBox = moreBox = backBox = onlyBox = RectangleF.Empty;
+            float up = Math.Max(Top, told != null ? 30 : 0);
+            if (Top > 0)
+            {
+                using (var b = new SolidBrush(Theme.Ink)) g.DrawString("From your last clean, " + LastClean.At.ToString("d MMM") + "  \u00b7  " + Engine.Fmt(ours.Sum(o => o.Size)), fDo, b, 0, 5);
+                var a = g.MeasureString("Put it back", fUp); backBox = new RectangleF(0, 29, a.Width, a.Height + 1); Link(g, "Put it back", backBox, hot == "back");
+                var c = g.MeasureString("Empty only this", fUp); onlyBox = new RectangleF(a.Width + 14, 29, c.Width, c.Height + 1); Link(g, "Empty only this", onlyBox, hot == "only");
+            }
+            else if (told != null) using (var b = new SolidBrush(Theme.Ink)) g.DrawString(told, fUp, b, new RectangleF(0, 6, w, 22));
+            g.TranslateTransform(0, up);
             string head = "What's in it"; var hs = g.MeasureString(head, fDo);
             using (var b = new SolidBrush(Theme.Ink)) g.DrawString(head, fDo, b, 0, 5);
             if (Shown > 1) using (var b = new SolidBrush(Theme.Soft)) g.DrawString("biggest first", fSize, b, hs.Width + 6, 8);
             string open = "Open to restore"; var os = g.MeasureString(open, fUp);
-            if (Shown > 0) { openBox = new RectangleF(w - os.Width - 2, 6, os.Width, os.Height + 1); Link(g, open, openBox, hot == "open"); }
+            if (Shown > 0) { openBox = new RectangleF(w - os.Width - 2, 6, os.Width, os.Height + 1); Link(g, open, openBox, hot == "open"); openBox.Offset(0, up); }
             using (var pen = new Pen(Theme.Line)) g.DrawLine(pen, 0, BarH - 1, w, BarH - 1);
             if (Shown == 0)
             {
@@ -129,7 +162,7 @@ namespace SpaceHunter
             int left = items.Count - Shown; if (left <= 0) return;
             string rest = Engine.Fmt(items.Skip(Shown).Sum(q => q.Size));
             if (all) using (var b = new SolidBrush(Theme.Soft)) g.DrawString("+ " + left.ToString("N0") + " more, " + rest, fSize, b, 0, y + 7);
-            else { string t = "Show the other " + left.ToString("N0") + ", " + rest; var ts = g.MeasureString(t, fUp); moreBox = new RectangleF(0, y + 6, ts.Width, ts.Height + 1); Link(g, t, moreBox, hot == "more"); }
+            else { string t = "Show the other " + left.ToString("N0") + ", " + rest; var ts = g.MeasureString(t, fUp); moreBox = new RectangleF(0, y + 6, ts.Width, ts.Height + 1); Link(g, t, moreBox, hot == "more"); moreBox.Offset(0, up); }
         }
     }
 }
