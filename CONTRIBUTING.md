@@ -36,12 +36,14 @@ adding items for niche apps never clutters the list for anyone else.
 | `elsewhere` | no | Another item's `id`. Folders that item offers inside this one's are left to it, so nothing is listed or counted twice. |
 | `view` | no | `chats`: AI chats by name. `sessions`: one folder per AI chat, named by its chat; newer ones are listed apart and can be ticked by hand. |
 | `comesBack` | no | `true` only when everything in the item comes back by itself (caches, downloads, rebuilt files). Without it the item counts as someone's work: never ticked at start or remembered, and it goes to the Recycle Bin or Trash. Every `safe` item needs it. |
-| `kind` | no | `contents` (default): files inside the folders. `subfolders`: whole sub-folders, each judged by its newest file. Special kinds: `run-history`, `recycle-bin`, `windows-old`, `frames` (numbered pictures a finished video was made from) (Windows), `trash` (Mac). |
+| `kind` | no | `contents` (default): files inside the folders. `subfolders`: whole sub-folders, each judged by its newest file. Special kinds: `run-history`, `recycle-bin`, `windows-old`, `frames` (numbered pictures a finished video was made from), `trash` (Mac). |
 | `age` | yes | Only files untouched this long are cleaned: `"0"` (everything), `"30m"`, `"1h"`, `"14d"`. Use an hour or more for folders apps write to while running. |
 | `admin` | no | Windows only: `true` for folders inside Windows or ProgramData that need administrator rights. |
 | `paths` | yes* | The folders. Windows: `%LOCALAPPDATA%`, `%APPDATA%`, `%USERPROFILE%`, `%PROGRAMDATA%`, `%WINDIR%`, `%SYSTEMDRIVE%`, `%PROGRAMFILES%`, `%PROGRAMFILES(X86)%`, `%TEMP%`. Mac: `~/...` and `$TMPDIR`. A `*` matches one folder level, e.g. `...\User Data\*\Cache`. |
 | `exclude` | no | Folder names that are never entered (an AI agent's `memory`). |
 | `keepInside` | no | Names inside the folder that hold work and always stay (`LocalHistory`, `mcp-*`). |
+| `keepLike` | no | A pattern (regular expression) for paths inside the folder that may be work, such as a model you trained. They stay until you tick them. |
+| `linked` | no | `true` when its files can have a second name in your projects (pnpm, uv, conda). Only space that would really come free is counted. |
 | `extensions` | no | Only files with these extensions (Windows `".zip"`, Mac `"zip"`). |
 | `topLevelOnly` | no | Only files directly in the folder; sub-folders are never touched. |
 | `leftovers` | no | For temporary folders: the only things cleaned there (`*.tmp` a loose file, `npm-#-*/` a folder; `#` is a number, `?` one letter or digit). Anything else stays. |

@@ -398,17 +398,17 @@ fn leftovers(home: &Path, check: &dyn Fn(&str, bool)) {
     c.runs = m.runs; c.bytes = m.bytes; c.files = m.files; c.held = m.held;
     check("and said apart", c.held_back() == waiting.bytes && !c.only_held());
     // a folder you added around them, and a file in it you added by itself
-    for f in ["film/loose", "film/mine"] { put(&home.join(f), "x", 40); }
-    let mut hub = cat(&home.join("film"), true);
+    for f in ["film/renders/loose", "film/renders/mine"] { put(&home.join(f), "x", 40); }
+    let mut hub = cat(&home.join("film/renders"), true);
     hub.is_custom = true;
-    hub.added_files = [home.join("film/mine")].into_iter().collect();
+    hub.added_files = [home.join("film/renders/mine")].into_iter().collect();
     check("in a folder you added, what has a row of its own isn't counted again", measure(&hub).files == 2);   // loose and the video
     hub.roots = vec![home.join("film")];
     hub.keep_like = None;
     fs::rename(home.join("film/renders/final.mp4"), home.join("final.mp4")).ok();
     clean(&hub);
     fs::rename(home.join("final.mp4"), home.join("film/renders/final.mp4")).ok();
-    check("and isn't cleaned with it either", !home.join("film/loose").exists() && home.join("film/mine").exists() && ready.dir.join("frame_0000.png").exists());
+    check("and isn't cleaned with it either", !home.join("film/renders/loose").exists() && home.join("film/renders/mine").exists() && ready.dir.join("frame_0000.png").exists());
     let (a, b) = (home.join("w/copy/from"), home.join("w/copy/to"));
     put(&a.join("x"), "new", 5); put(&b.join("x"), "theirs", 5);
     let mut made = Vec::new();
