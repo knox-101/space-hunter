@@ -2644,7 +2644,10 @@ final class AppState: ObservableObject {
         if testApplied || !TestRun.has("--test-run") { return }
         testApplied = true
         for id in TestRun.value("--tick")?.components(separatedBy: ",") ?? [] { toggle(id) }
-        if TestRun.has("--wide") { panelWidth = 2000 }
+        if TestRun.has("--wide") {   // as big a window as the screen has, with the panel as wide as it goes
+            panelWidth = 2000
+            if let w = NSApp.windows.first(where: { $0.isVisible && $0.frame.width > 600 }), let s = NSScreen.main { w.setFrame(s.visibleFrame, display: true) }
+        }
         if TestRun.has("--binned") { lastBin = LastBin(when: Date().addingTimeInterval(-3600), bytes: 240 * 1_048_576, names: ["holiday-video.mov", "old project"]) }
         if let s = TestRun.value("--show") { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { self.testShow = s } }
         if let p = TestRun.value("--pick"), let i = cats.firstIndex(where: { $0.id == p }) {   // everything held back in it, or all its recent chats
