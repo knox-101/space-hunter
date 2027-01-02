@@ -7059,7 +7059,7 @@ enum LogicTest {
         let root: String = h + "/Library/Caches/sessions"
         for (n, d) in [("old", 30.0), ("new", 3.0), ("live", 0.0)] { TestRun.put(root + "/" + n + "/a.bin", 2_000_000, days: d); TestRun.age(root + "/" + n, d) }
         var c = Cat(id: "scratch", name: "s", level: .caution, kind: .subfolders, roots: [URL(fileURLWithPath: root)], defaultAge: 14 * Engine.day, ageMinutes: 14 * Engine.day, lastAge: 14 * Engine.day, checked: true)
-        c.sessions = true; c.ageChoice = true
+        c.sessions = true
         let m: Counter = measured(c)
         c.bytes = m.bytes; c.files = m.files; c.held = m.held
         check(m.files == 1 && c.heldBack >= 2_000_000 && c.heldBack < 4_000_000, "newer session folders are held back, without the one in use")
@@ -7069,8 +7069,9 @@ enum LogicTest {
         c.checked = false; c.picks = [root + "/new", root + "/live"]
         clean(c)
         check(!exists(root + "/new") && exists(root + "/live/a.bin") && exists(root + "/old/a.bin"), "a picked one goes, except what's in use")
-        c.keepLike = "/live/"; c.sessions = false; c.kind = .contents; c.ageMinutes = 0; c.checked = true; c.picks = []
-        clean(c)
+        var k: Cat = item("kept", [root])
+        k.keepLike = try? NSRegularExpression(pattern: "/live/")
+        clean(k)
         check(exists(root + "/live/a.bin") && !exists(root + "/old/a.bin"), "what an item says stays, stays")
         // one file with two names: only the last name frees its space
         let a: String = h + "/Library/Caches/linkstore/a.bin", other: String = h + "/linked-project/a.bin"
