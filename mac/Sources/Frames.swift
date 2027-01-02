@@ -40,11 +40,11 @@ enum Frames {
     private static var found: [FrameRun]? = nil
     private static var at = Date.distantPast
     private static let gate = NSLock()
-    private static let small = NSLock()          // never held for long: the window asks for these two
+    private static let quick = NSLock()          // never held for long: the window asks for these two
     private static var stale = false
     private static var dirsNow: [String] = []
-    static func forget() { small.lock(); stale = true; small.unlock() }   // after a clean, or when you measure again
-    static var dirs: [String] { small.lock(); defer { small.unlock() }; return dirsNow }   // the folders they were last found in
+    static func forget() { quick.lock(); stale = true; quick.unlock() }   // after a clean, or when you measure again
+    static var dirs: [String] { quick.lock(); defer { quick.unlock() }; return dirsNow }   // the folders they were last found in
 
     // "shot_0001.png": its name, its number and its ending
     static func split(_ name: String) -> (stem: String, number: Int, ext: String)? {
@@ -75,7 +75,7 @@ enum Frames {
     // The whole search takes a while, so ticks reuse it; each run is looked at again before anything is deleted.
     static func find(_ stop: @escaping () -> Bool) -> [FrameRun] {
         gate.lock(); defer { gate.unlock() }
-        small.lock(); let again = stale; stale = false; small.unlock()
+        quick.lock(); let again = stale; stale = false; quick.unlock()
         if !again, let f = found, Date().timeIntervalSince(at) < 1800 { return f }
         let start = Date()
         let tops: [String] = places()
@@ -98,7 +98,7 @@ enum Frames {
         early = late
         if stop() { forget() } else {
             found = all; at = Date()
-            small.lock(); dirsNow = Array(Set(all.map { $0.dir })); small.unlock()
+            quick.lock(); dirsNow = Array(Set(all.map { $0.dir })); quick.unlock()
         }
         return all
     }
