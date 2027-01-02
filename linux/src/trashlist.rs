@@ -12,7 +12,13 @@ use std::time::{Duration, SystemTime};
 pub struct Item { pub name: String, pub from: Option<PathBuf>, pub size: u64, pub deleted: Option<SystemTime>, pub dir: bool }
 
 // Path=/home/ann/My%20file.txt
-fn percent(s: &str) -> String {
+// "2 Jan", on this computer's clock
+pub fn day(t: std::time::SystemTime) -> String {
+    let s = t.duration_since(std::time::SystemTime::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    gtk::glib::DateTime::from_unix_local(s).ok().and_then(|d| d.format("%-d %b").ok()).map(|s| s.to_string()).unwrap_or_default()
+}
+
+pub fn bytes(s: &str) -> Vec<u8> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -20,8 +26,9 @@ fn percent(s: &str) -> String {
         let hex = if b[i] == b'%' { b.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok()) } else { None };
         match hex { Some(h) => { out.push(h); i += 3; } None => { out.push(b[i]); i += 1; } }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
 }
+fn percent(s: &str) -> String { String::from_utf8_lossy(&bytes(s)).into_owned() }
 
 // DeletionDate=2026-07-28T14:05:09, in this PC's own time
 fn date(s: &str) -> Option<SystemTime> {

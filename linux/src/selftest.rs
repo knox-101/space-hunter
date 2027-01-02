@@ -5,7 +5,11 @@
 use crate::chats::{self, Pile};
 use crate::disks::{self, At};
 use crate::engine::{self, custom, keep, moved, Cat, Counter, Kind, Level, DAY};
+use crate::frames;
+use crate::grew;
 use crate::inside::{self, Did, Kids};
+use crate::lastclean;
+use crate::storage::Node;
 use crate::trashlist;
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -18,6 +22,19 @@ use std::sync::{Arc, Mutex};
 fn put(p: &Path, text: &str, days_old: i64) {
     if let Some(d) = p.parent() { let _ = fs::create_dir_all(d); }
     let _ = fs::write(p, format!("{}{}", text, " ".repeat(5000)));
+    date(p, days_old);
+}
+
+// 200 KB that starts like a picture
+fn picture(p: &Path, days_old: i64) {
+    if let Some(d) = p.parent() { let _ = fs::create_dir_all(d); }
+    let mut b = vec![0x89, b'P', b'N', b'G', 13, 10, 26, 10, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0, 0, 1, 64, 0, 0, 0, 240];
+    b.resize(200_000, 7);
+    let _ = fs::write(p, b);
+    date(p, days_old);
+}
+
+fn date(p: &Path, days_old: i64) {
     let now = std::time::SystemTime::now().duration_since(std::time::SystemTime::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     let t = libc::timeval { tv_sec: (now - days_old * 86400) as libc::time_t, tv_usec: 0 };
     if let Ok(c) = CString::new(p.to_string_lossy().as_bytes()) { unsafe { libc::utimes(c.as_ptr(), [t, t].as_ptr()); } }
@@ -80,7 +97,7 @@ fn checks(home: &Path, claude: &Path) -> bool {
         let mut c = cat(&root, false);
         check(&format!("{} isn't listed", what), c.usable_roots().is_empty());
         c.by_chat = true;
-        check(&format!("{} gives no chats", what), chats::read(&c, &|| false).0.is_empty());
+        check(&format!("{} gives no chats", what), chats::read(&c, &|| false).is_empty());
         c.by_chat = false;
         c.picks.insert(root.join("x"));
         check(&format!("{} can't be picked from", what), measure(&c).files == 0);
@@ -199,9 +216,11 @@ fn checks(home: &Path, claude: &Path) -> bool {
     put(&p.join("-w").join(format!("{}.jsonl", live)), "{}", 0);
     let mut c = cat(&p, false);
     c.by_chat = true; c.age_minutes = 14 * DAY; c.default_age = 14 * DAY;
-    let (mut found, used) = chats::read(&c, &|| false);
-    let n = |x: Pile| found.iter().filter(|r| r.pile == x).count();
-    check("each pile has its row, the live chat has none", n(Pile::Helpers) == 1 && n(Pile::Extras) == 1 && n(Pile::Chats) == 1 && used == 1);
+    chats::forget();
+    let mut found = chats::read(&c, &|| false);
+    let n = |x: Pile| found.iter().filter(|r| r.pile == x && !r.new).count();
+    check("each pile has its row", n(Pile::Helpers) == 1 && n(Pile::Extras) == 1 && n(Pile::Chats) == 1);
+    check("the chat in use is listed apart, as in use", found.iter().filter(|r| r.new).count() == 1 && found.iter().any(|r| r.new && r.busy && r.pile == Pile::Chats));
     for r in found.iter_mut() { chats::name(r, &HashMap::new()); }
     check("a chat goes by the name you gave it", found.iter().any(|r| r.pile == Pile::Chats && r.title.as_deref() == Some("Lamp")));
     let logs = found.iter().find(|r| r.pile == Pile::Helpers).and_then(|r| r.path.clone()).unwrap_or_default();
@@ -212,6 +231,16 @@ fn checks(home: &Path, claude: &Path) -> bool {
     clean(&c);
     check("the chats stay, and so does a chat's name", p.join("-w").join(format!("{}.jsonl", id)).exists() && p.join("-w").join(id).join("custom-title.json").exists());
     check("the picked piles go", !p.join("-w").join(id).join("subagents").exists());
+    // recent chats: only by a tick of their own, and never one in use
+    let recent = p.join("-w/77777777-2222-3333-4444-555555555555.jsonl");
+    put(&recent, "{}", 3);
+    let mut picked = |v: Vec<PathBuf>| { c.picks = v.into_iter().collect(); measure(&c).files };
+    check("ticking the old chats leaves the recent one", picked(vec![chats::token(Pile::Chats)]) == 1);
+    check("ticking the recent chats leaves the old one and the one in use", picked(vec![chats::token_of(Pile::Chats, true)]) == 1);
+    check("one recent chat can be ticked, the one in use can't", picked(vec![chats::as_new(&recent)]) == 1 && picked(vec![chats::as_new(&p.join("-w").join(format!("{}.jsonl", live)))]) == 0);
+    c.picks = [chats::as_new(&recent)].into_iter().collect();
+    clean(&c);
+    check("it goes, and the others stay", !recent.exists() && p.join("-w").join(format!("{}.jsonl", id)).exists() && p.join("-w").join(format!("{}.jsonl", live)).exists());
 
     // disks
     let d = disks::from_text("22 1 8:2 / / rw - ext4 /dev/sda2 rw\n23 22 7:1 / /snap/core rw - squashfs /dev/loop1 ro\n24 22 0:40 / /tmp rw - tmpfs tmpfs rw\n\
@@ -244,8 +273,137 @@ fn checks(home: &Path, claude: &Path) -> bool {
     let mut c = cat(&t.join("files"), false);
     c.kind = Kind::Trash; c.picks.insert(t.join("files/a.txt"));
     check("nothing in the Trash can be picked", measure(&c).files == 0);
+    held(home, &check);
+    grown(home, &check);
     cleaning(home, &check);
+    put_back(home, &check);
+    leftovers(home, &check);
     good.get()
+}
+
+// What's held back, what belongs to another item, and sizes that say what would really be freed.
+fn held(home: &Path, check: &dyn Fn(&str, bool)) {
+    // one folder for each chat: recent ones only by a tick of their own, never one in use
+    let r = home.join("w/tmpai");
+    for (f, days) in [("old/a", 40), ("recent/a", 3), ("recent/b", 3), ("now/a", 0)] { put(&r.join(f), "x", days); }
+    for (d, days) in [("old", 40), ("recent", 3), ("now", 3)] { date(&r.join(d), days); }
+    let mut c = cat(&r, true);
+    c.kind = Kind::Subfolders; c.sessions = true; c.level = Level::Caution; c.default_age = 14 * DAY; c.age_minutes = 14 * DAY;
+    let m = measure(&c);
+    check("recent work is held back, and what's in use isn't even offered", m.files == 1 && m.held > 0 && m.held == 2 * m.bytes);
+    let mut rows = inside::list(&c, &r);
+    let all = rows.iter_mut().all(|e| inside::measure(&c, e, &|| false));
+    let is = |n: &str| rows.iter().find(|e| e.name == n).map(|e| (e.recent, e.busy)).unwrap_or((false, false));
+    check("the list knows which are recent and which are in use", all && is("old") == (false, false) && is("recent") == (true, false) && is("now").1);
+    c.checked = false;
+    c.picks = [r.join("recent"), r.join("now")].into_iter().collect();
+    check("a recent one can be ticked, one in use stays", measure(&c).files == 2);
+    c.picks.clear(); c.checked = true;
+    clean(&c);
+    check("a clean takes only the old one", !r.join("old").exists() && r.join("recent/a").exists() && r.join("now/a").exists());
+
+    // a part that has a row of its own isn't counted twice
+    let r = home.join("w/added");
+    for f in ["a", "inner/b", "ai/s1/c"] { put(&r.join(f), "x", 40); }
+    let mut c = cat(&r, true);
+    c.within = vec![r.join("inner")];
+    c.elsewhere = vec![r.join("ai").to_string_lossy().to_string()];
+    check("what has a row of its own is counted there only", measure(&c).files == 1);
+    clean(&c);
+    check("and is left alone", !r.join("a").exists() && r.join("inner/b").exists() && r.join("ai/s1/c").exists());
+
+    // one file with two names frees its space once, and only when both go; a sparse file counts for what it takes up
+    let r = home.join("w/links");
+    for f in ["in/a", "in/b"] { picture(&r.join(f), 5); }
+    let _ = fs::hard_link(r.join("in/a"), r.join("outside"));
+    let _ = fs::hard_link(r.join("in/b"), r.join("in/c"));
+    let mut c = cat(&r.join("in"), true);
+    c.linked = true;
+    let one = fs::metadata(r.join("in/b")).map(|m| engine::size_of(&m)).unwrap_or(0);
+    let m = measure(&c);
+    check("a file with two names is counted once, and not at all while one stays", one > 0 && m.bytes == one && on_sum(&m) == one);
+    let s = home.join("w/sparse/f");
+    put(&s, "x", 5);
+    let _ = fs::OpenOptions::new().write(true).open(&s).and_then(|f| f.set_len(50 << 20));
+    date(&s, 5);
+    check("a sparse file counts for what it takes up", measure(&cat(&home.join("w/sparse"), true)).bytes < 1 << 20);
+
+    // downloaded models go, your own stay
+    let r = home.join("w/torch/checkpoints");
+    for f in ["mine.pth", "resnet50-0676ba61.pth"] { put(&r.join(f), "x", 5); }
+    let mut c = cat(&home.join("w/torch"), true);
+    c.keep_like = Some("checkpoints".into()); c.comes_back = true;
+    clean(&c);
+    check("a model you may have trained stays, a downloaded one goes", r.join("mine.pth").exists() && !r.join("resnet50-0676ba61.pth").exists());
+
+    // what's free right away, and what waits in the Trash
+    let (work, tools) = (cat(&r, true), Cat { comes_back: true, ..cat(&r, true) });
+    check("only work waits in the Trash", work.bin_on().len() == 1 && tools.bin_on().is_empty());
+    let said = disks::says(&disks::Line { name: "System disk".into(), total: 100 << 30, free: 10 << 30, ticked: 5 << 30, trash: 2 << 30, ..Default::default() }, false);
+    check("a disk's line never adds the two together", said.contains("+ 2.0 GB when you empty the Trash") && !said.contains("after cleaning"));
+}
+
+// What grew since the last look at the same place.
+fn grown(home: &Path, check: &dyn Fn(&str, bool)) {
+    let node = |p: PathBuf, size: u64, kids: Vec<Node>| Node { name: p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), path: p, size, files: 1, own_size: 0, own_files: 0, denied: false, kids };
+    let gb = 1u64 << 30;
+    let look = |videos: u64, games: u64| node(home.to_path_buf(), videos + games, vec![node(home.join("Videos"), videos, vec![]), node(home.join("Games"), games, vec![])]);
+    let now = std::time::SystemTime::now();
+    let before = now - std::time::Duration::from_secs(3 * 86400);
+    check("the first look has nothing to compare with", grew::at(&look(4 * gb, 5 * gb), before).is_none());
+    let more = grew::at(&look(12 * gb, 5 * gb + gb / 2), now).map(|g| g.1).unwrap_or_default();
+    check("only what grew by 1 GB or more is said", more.len() == 1 && more[0].name == "Videos" && more[0].more == 8 * gb);
+    grew::forget();
+    check("forgotten, it's gone", grew::at(&look(40 * gb, 5 * gb), now).is_none());
+}
+
+// Put back the last clean, or empty only that.
+fn put_back(home: &Path, check: &dyn Fn(&str, bool)) {
+    let bin = home.join(".local/share/Trash/files");
+    let run = |r: &Path| { lastclean::begin(); let _ = watched(&cat(r, true), true, false); lastclean::collect(); lastclean::still().1 };
+    let r = home.join("w/back");
+    for f in ["a", "sub/x", "sub/y"] { put(&r.join(f), f, 5); }
+    let ours = run(&r);
+    check("a clean remembers what it put in the Trash", lastclean::noted() && ours.len() == 2 && !r.join("a").exists() && !r.join("sub").exists());
+    put(&r.join("a"), "newer", 0);
+    let o = lastclean::put_back();
+    check("put back: each thing is where it was", o.back == 1 && r.join("sub/x").exists() && r.join("sub/y").exists());
+    check("put back never writes over anything", o.left == 1 && fs::read_to_string(r.join("a")).unwrap_or_default().starts_with("newer") && lastclean::still().1.len() == 1);
+    let others = fs::read_dir(&bin).map(|d| d.count()).unwrap_or(0);
+    let freed = lastclean::empty_these();
+    check("emptying only this leaves the rest of the Trash", freed > 0 && lastclean::still().1.is_empty() && others > 1 && fs::read_dir(&bin).map(|d| d.count()).unwrap_or(0) == others - 1);
+    // the folder it was in leads somewhere else now
+    let r = home.join("w/gone");
+    put(&r.join("in/only"), "x", 5);
+    let ours = run(&r);
+    let _ = fs::create_dir_all(home.join("w/elsewhere"));
+    let _ = fs::remove_dir(r.join("in"));
+    let _ = std::os::unix::fs::symlink(home.join("w/elsewhere"), r.join("in"));
+    let o = lastclean::put_back();
+    check("put back never goes through a link", ours.len() == 1 && o.back == 0 && o.left == 1 && !home.join("w/elsewhere/only").exists());
+}
+
+// Render leftovers: with a finished video they can go, without one they're held back.
+fn leftovers(home: &Path, check: &dyn Fn(&str, bool)) {
+    for p in ["film", "draftless"] { for i in 0..120 { picture(&home.join(p).join(format!("renders/main/frame_{:04}.png", i)), 5); } }
+    picture(&home.join("film/renders/final.mp4"), 3);
+    put(&home.join("film/renders/main/notes.txt"), "x", 5);
+    frames::forget();
+    let mut c = Cat { kind: Kind::Frames, level: Level::Caution, roots: Vec::new(), ..cat(home, true) };
+    let m = measure(&c);
+    let (ready, waiting) = (m.runs.iter().find(|r| r.project() == "film").cloned(), m.runs.iter().find(|r| r.project() == "draftless").cloned());
+    let (ready, waiting) = match (ready, waiting) { (Some(a), Some(b)) => (a, b), _ => { check("render leftovers are found", false); return; } };
+    check("frames with a finished video can go", m.files == 120 && ready.why.is_none() && ready.video.is_some());
+    check("frames without one are held back", m.held == waiting.bytes && !waiting.firm && waiting.why.is_some());
+    c.runs = m.runs; c.bytes = m.bytes; c.files = m.files; c.held = m.held;
+    check("and said apart", c.held_back() == waiting.bytes && !c.only_held());
+    let (n, _) = watched(&c, true, false);
+    check("only the frames go, and to the Trash", n.files == 120 && n.trashed == m.bytes && home.join("film/renders/main/notes.txt").exists() && home.join("film/renders/final.mp4").exists() && !ready.dir.join("frame_0000.png").exists());
+    check("held-back frames stay", waiting.dir.join("frame_0000.png").exists());
+    c.checked = false; c.picks = [waiting.key()].into_iter().collect();
+    check("until you tick them", measure(&c).files == 120);
+    let (n, _) = watched(&c, true, false);
+    check("then they go", n.files == 120 && !waiting.dir.join("frame_0000.png").exists());
 }
 
 // Clean, and say what happened to each thing: its name, and whether it went to the Trash.

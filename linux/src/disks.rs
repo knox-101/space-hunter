@@ -134,7 +134,7 @@ impl Disks {
 
 // One line in the display.
 #[derive(Clone, Default, PartialEq, Debug)]
-pub struct Line { pub name: String, pub total: u64, pub free: u64, pub ticked: u64, pub unticked: u64, pub more: usize }
+pub struct Line { pub name: String, pub total: u64, pub free: u64, pub ticked: u64, pub unticked: u64, pub trash: u64, pub more: usize }   // trash: the ticked part that's free only once you empty the Trash
 
 // A line for each disk, the system disk first, and how much of what's ticked is held in memory (/tmp on many systems).
 // Every byte lands on one line, so the lines add up to the big number. Past six, those that matter most and the rest together.
@@ -151,6 +151,11 @@ pub fn lines(d: &Disks, cats: &[Cat], busy: bool) -> (Vec<Line>, u64) {
             let at = if d.made_up { At::Disk(if c.kind == Kind::Trash { 1 } else { 0 }) } else if d.list.is_empty() { At::Disk(0) } else { d.at(*dev, path) };
             let l = match at { At::Disk(i) => { let i = if i < all.len() { i } else { 0 }; &mut all[i] }, At::Memory => &mut memory, At::Elsewhere => &mut other };
             if is_ticked { l.ticked += bytes; } else { l.unticked += bytes; }
+        }
+        for (dev, (path, bytes)) in c.bin_on().into_iter().flatten() {
+            let at = if d.made_up || d.list.is_empty() { At::Disk(0) } else { d.at(*dev, path) };
+            let l = match at { At::Disk(i) => { let i = if i < all.len() { i } else { 0 }; &mut all[i] }, At::Memory => &mut memory, At::Elsewhere => &mut other };
+            l.trash += bytes;
         }
     }
     let mut i = 0;
@@ -185,6 +190,10 @@ pub fn says(l: &Line, scanning: bool) -> String {
     let free = format!("{} free", round(l.free));
     if scanning { return free; }
     if l.ticked == 0 { return if l.unticked > 0 { free } else { format!("{}, nothing found", free) }; }
-    let after = round(l.free + l.ticked);
+    let bin = l.trash.min(l.ticked);
+    let later = if bin < 1 << 20 { String::new() } else { format!("+ {} when you empty the Trash", fmt(bin)) };
+    let after = round(l.free + l.ticked - bin);
+    if !later.is_empty() && l.ticked - bin < 1 << 20 { return format!("{}  \u{00B7}  {}", free, later); }
+    if !later.is_empty() && after != round(l.free) { return format!("{}  \u{2192}  about {}, {}", free, after, later); }
     if after == round(l.free) { format!("{}, {} ticked", free, fmt(l.ticked)) } else { format!("{}  \u{2192}  about {} after cleaning", free, after) }
 }

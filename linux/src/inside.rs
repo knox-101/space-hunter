@@ -24,6 +24,15 @@ pub struct Entry {
     pub holds: Option<String>,
     pub title: Option<String>,
     pub denied: bool,
+    pub place: Option<String>,       // a chat's folder: the project that chat works in
+    pub busy: bool,                  // used in the last hour, so it stays
+    pub recent: bool,                // a chat's folder newer than the age: it goes only if you tick it
+}
+
+// the chat's folder this is, or is in
+fn session_of(c: &Cat, p: &Path) -> Option<PathBuf> {
+    if !c.sessions { return None; }
+    c.roots.iter().find_map(|r| p.strip_prefix(r).ok().and_then(|x| x.components().next()).map(|f| r.join(f.as_os_str())))
 }
 
 pub type Kids = HashMap<PathBuf, Vec<Entry>>;
@@ -37,6 +46,9 @@ pub fn list(c: &Cat, dir: &Path) -> Vec<Entry> {
     let me = unsafe { libc::geteuid() };
     let dev = fs::symlink_metadata(dir).map(|m| m.dev()).unwrap_or(0);
     let mut v = Vec::new();
+    let leave = c.leave();
+    // inside a chat's folder, everything is as busy and as recent as the folder itself
+    let (busy, recent) = match session_of(c, dir) { Some(s) => (crate::chats::folder_busy(&s), is_recent(c, &s)), None => (false, false) };
     let rd = match fs::read_dir(dir) { Ok(r) => r, Err(_) => return v };
     for e in rd.flatten() {
         let path = e.path();
@@ -44,9 +56,9 @@ pub fn list(c: &Cat, dir: &Path) -> Vec<Entry> {
         if m.uid() != me && !engine::is_root() && !c.admin { continue; }
         let name = e.file_name().to_string_lossy().to_string();
         let at = engine::age_time(&m);
-        let mut n = Entry { path, name, dir: m.is_dir(), size: None, old: 0, newest: None, oldest: None, own: at, holds: None, title: None, denied: false };
+        let mut n = Entry { path, name, dir: m.is_dir(), size: None, old: 0, newest: None, oldest: None, own: at, holds: None, title: None, denied: false, place: None, busy, recent };
         if n.dir {
-            if c.top_level_only || c.exclude.contains(&n.name) || m.dev() != dev { continue; }
+            if c.top_level_only || engine::left(&leave, &n.path, &n.name) || m.dev() != dev { continue; }
         } else {
             if !m.is_file() { continue; }
             if let Some(x) = &c.extensions { if !x.contains(&engine::ext_of(&n.path)) { continue; } }
@@ -57,10 +69,13 @@ pub fn list(c: &Cat, dir: &Path) -> Vec<Entry> {
     v
 }
 
+fn is_recent(c: &Cat, session: &Path) -> bool { cutoff(c).map(|t| engine::newest(session) >= t).unwrap_or(false) }
+
 // A folder's size, dates and what it holds. False: stopped part-way.
 pub fn measure(c: &Cat, e: &mut Entry, stop: &dyn Fn() -> bool) -> bool {
     if !e.dir { return true; }
     let cut = cutoff(c);
+    let leave = c.leave();
     let dev = fs::symlink_metadata(&e.path).map(|m| m.dev()).unwrap_or(0);
     let me = unsafe { libc::geteuid() };
     let mut tally = Tally::default();
@@ -74,7 +89,7 @@ pub fn measure(c: &Cat, e: &mut Entry, stop: &dyn Fn() -> bool) -> bool {
             let m = match x.metadata() { Ok(m) => m, Err(_) => continue };   // a link's own, never where it leads
             if m.dev() != dev { continue; }
             if m.uid() != me && !engine::is_root() && !c.admin { continue; }   // only what a clean could take
-            if m.is_dir() { if !c.exclude.contains(&*x.file_name().to_string_lossy()) { stack.push((x.path(), depth + 1)); } continue; }
+            if m.is_dir() { if !engine::left(&leave, &x.path(), &x.file_name().to_string_lossy()) { stack.push((x.path(), depth + 1)); } continue; }
             if !m.is_file() { continue; }
             let size = engine::size_of(&m);
             let t = engine::age_time(&m);
@@ -88,6 +103,11 @@ pub fn measure(c: &Cat, e: &mut Entry, stop: &dyn Fn() -> bool) -> bool {
     e.size = Some(sum); e.old = old; e.holds = tally.say();
     e.denied = denied && e.newest.is_none();
     if e.denied { e.holds = Some("Couldn't look inside".into()); }
+    if session_of(c, &e.path).as_deref() == Some(e.path.as_path()) {
+        e.busy = crate::chats::folder_busy(&e.path);
+        e.recent = is_recent(c, &e.path);
+        if let Some((t, place)) = crate::chats::title_of_work(&e.path) { e.title = Some(t); e.place = place; }
+    }
     if c.id == "hf" {
         for (start, what, end) in [("models--", "AI model", ""), ("datasets--", "Data for AI", " (data)")] {
             if let Some(n) = e.name.strip_prefix(start) { e.title = Some(format!("{}{}", n.replace("--", "/"), end)); if !e.denied { e.holds = Some(what.into()); } }
@@ -129,7 +149,7 @@ impl Tally {
 
 pub fn whole(c: &Cat) -> bool { c.checked || c.admin }
 // goes only if you tick it: in an unticked item, or your own file in a ticked one
-pub fn by_hand(c: &Cat, e: &Entry) -> bool { !whole(c) || !c.admin && c.stays(&e.path, e.dir) }
+pub fn by_hand(c: &Cat, e: &Entry) -> bool { !whole(c) || !c.admin && (e.recent || c.stays(&e.path, e.dir)) }
 // it stays with a ticked item: it could be yours, or it lies loose where only whole folders go
 fn mine(c: &Cat, e: &Entry) -> bool {
     c.stays(&e.path, e.dir) || whole(c) && c.kind == Kind::Subfolders && !e.dir && c.roots.iter().any(|r| e.path.parent() == Some(r.as_path()))
@@ -159,6 +179,7 @@ pub fn age_of(c: &Cat, e: &Entry, tops: &HashMap<PathBuf, SystemTime>) -> u8 {
 // 0 old enough, 1 newer or partly newer, 3 your own documents, 2 kept by you
 pub fn group_of(c: &Cat, e: &Entry, skip: &[String], tops: &HashMap<PathBuf, SystemTime>) -> u8 {
     if custom::is_skipped(&e.path, skip) { return 2; }
+    if e.busy || e.recent { return 1; }
     if mine(c, e) { return 3; }
     let a = age_of(c, e, tops);
     if a == 0 || a == 1 && !whole(c) { 1 } else { 0 }
@@ -167,7 +188,8 @@ pub fn group_of(c: &Cat, e: &Entry, skip: &[String], tops: &HashMap<PathBuf, Sys
 pub fn heading(c: &Cat, group: u8) -> String {
     let age = engine::fmt_age(c.age_minutes);
     match (group, whole(c)) {
-        (2, _) => "Kept by you, never cleaned".into(),
+        (2, _) => "Unticked by you: these stay".into(),
+        (1, _) if c.sessions => format!("Used in the last {}. Tick only what you\u{2019}re done with", age),
         (3, true) => String::from(if c.own_files_stay || !c.keep_inside.is_empty() { "May be yours: these stay unless you tick them" } else { "May be yours, so these stay" }),
         (3, false) => "May be yours. Check first".into(),
         (1, true) => format!("Newer than {}, so these stay", age),
@@ -183,7 +205,7 @@ fn exactly(skip: &[String], p: &Path) -> bool { skip.iter().any(|k| Path::new(k)
 
 pub fn is_on(c: &Cat, e: &Entry, skip: &[String]) -> bool {
     let p = e.path.as_path();
-    !custom::is_skipped(p, skip) && (!by_hand(c, e) || c.picks.contains(p) || around(c, p) && c.may_pick(p))
+    !e.busy && !custom::is_skipped(p, skip) && (!by_hand(c, e) || c.picks.contains(p) || around(c, p) && c.may_pick(p))
 }
 
 // only part of this folder: some ticked in it, or some kept in a ticked one
@@ -210,7 +232,7 @@ fn without(c: &Cat, p: &Path, kids: &Kids) -> Option<HashSet<PathBuf>> {
 }
 
 pub fn locked(c: &Cat, e: &Entry, skip: &[String], kids: &Kids, tops: &HashMap<PathBuf, SystemTime>) -> bool {
-    if c.admin { return true; }
+    if c.admin || e.busy { return true; }
     if exactly(skip, &e.path) { return by_hand(c, e) && around(c, &e.path) && without(c, &e.path, kids).is_none(); }
     if custom::is_skipped(&e.path, skip) { return true; }   // the folder around it decides
     if !by_hand(c, e) { return age_of(c, e, tops) == 0; }         // so does the age
@@ -276,19 +298,19 @@ pub fn face(c: &Cat, e: &Entry, group: u8, nested: bool, skip: &[String], tops: 
             as_is = true;
         }
     }
-    let flag = if kept { if group != 2 { Some("Kept by you".to_string()) } else { None } }
+    let flag = if e.busy { Some("In use, stays".to_string()) } else if kept { if group != 2 { Some("Unticked by you".to_string()) } else { None } }
         else if newer && (group == 0 || nested) { Some(format!("Newer than {}", age)) }
         else if too_new && (group == 0 || nested) { Some(if mine(c, e) { "may be yours, stays" } else { "too new, stays" }.to_string()) }
-        else if yours && group == 0 && !is_on(c, e, skip) { Some("may be yours, stays".to_string()) } else { None };
+        else if yours && !e.recent && group == 0 && !is_on(c, e, skip) { Some("may be yours, stays".to_string()) } else { None };
     let part = if !some { None } else if is_whole { Some(format!("of {}, newer files stay", size_words(e.size))) } else { Some("includes newer files".to_string()) };
     let when = e.newest.map(|t| format!("changed {}", engine::ago(t)));
-    let mut sub = [flag, about, part, when].into_iter().flatten().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(DOT);
-    if !as_is { sub = capital(&sub); }
+    let mut sub = [flag, e.place.clone(), about, part, when].into_iter().flatten().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(DOT);
+    if !as_is && (e.busy || kept || e.place.as_deref().map(|p| p.starts_with("folder ")).unwrap_or(true)) { sub = capital(&sub); }   // a project keeps its own letters
     // too long: the technical name gives way, never the date
     let n: Vec<char> = e.name.chars().collect();
     if n.len() > 24 && sub.contains(&e.name) && !fits(&sub) {
         let short = format!("{}\u{2026}{}", n[..12].iter().collect::<String>(), n[n.len() - 7..].iter().collect::<String>());
         sub = sub.replace(&e.name, &short);
     }
-    Face { title: title.unwrap_or_else(|| e.name.clone()), sub, size, dim: kept || too_new, warn: newer && group != 1 }
+    Face { title: title.unwrap_or_else(|| e.name.clone()), sub, size, dim: kept || too_new || e.busy, warn: newer && group != 1 }
 }

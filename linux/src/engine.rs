@@ -37,7 +37,7 @@ pub const ADMIN_ROOTS: &[&str] = &[
 pub enum Level { #[default] Safe, Review, Caution }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum Kind { #[default] Contents, Subfolders, Trash, Journal }
+pub enum Kind { #[default] Contents, Subfolders, Trash, Journal, Frames }
 
 #[derive(Deserialize)]
 struct CleanersFile { items: Vec<ItemDef> }
@@ -64,7 +64,10 @@ struct ItemDef {
     #[serde(default)] keep: Option<String>,              // does it come back, and when to keep it
     #[serde(default)] titles: Vec<String>,               // "pattern|title": plain names for files whose own names say nothing
     #[serde(default)] names: HashMap<String, String>,    // "file name": "title|what it is"
-    #[serde(default)] view: Option<String>,              // "chats": AI chats, shown by name
+    #[serde(default)] view: Option<String>,              // "chats": AI chats, shown by name; "sessions": one folder for each chat
+    #[serde(default)] elsewhere: Option<String>,         // an item whose folders inside this one are left to it
+    #[serde(default)] keep_like: Option<String>,         // files that stay, by a named rule: "checkpoints", "git-checkouts"
+    #[serde(default)] linked: bool,                      // its files are often shared with your projects (hard links)
     #[serde(default)] used: Option<String>,              // "file|words": the file's date says when the app last ran
     #[serde(default)] comes_back: bool,                  // a tool's own files: they come back by themselves
     #[serde(default)] keep_inside: Vec<String>,          // names inside its folders that hold work and stay
@@ -122,6 +125,13 @@ pub struct Cat {
     pub comes_back: bool,
     pub keep_inside: Vec<String>,            // names inside a tool's folders that hold work: "LocalHistory", "mcp-*"
     pub kept_then: Vec<String>,              // what was kept when you confirmed: it stays kept for that whole clean
+    pub held: u64,                           // newer than the age, or not surely finished with: goes only if you tick it inside
+    pub sessions: bool,                      // one folder for each chat: recent ones are listed apart, one in use always stays
+    pub runs: Vec<crate::frames::Run>,       // video render leftovers, as last found
+    pub elsewhere: Vec<String>,              // folders in here that are another item's
+    pub within: Vec<PathBuf>,                // in a folder you added: the parts that already have a row of their own
+    pub linked: bool,
+    pub keep_like: Option<String>,
 }
 
 // Your own kinds of files: lying loose in a temp folder, they are never cleaned with it.
@@ -152,6 +162,25 @@ pub fn like(pattern: &str, name: &str) -> bool {
     go(&p, &n)
 }
 
+// Work that looks like a download: models you may have trained, and code downloads you may have edited.
+fn kept_like(rule: &str, p: &Path) -> bool {
+    let s = p.to_string_lossy();
+    match rule {
+        "git-checkouts" => s.contains("/git/checkouts/"),
+        "checkpoints" => {
+            if !s.contains("/checkpoints/") { return false; }
+            // a download's name ends with its fingerprint: resnet50-0676ba61.pth
+            let downloaded = ["pth", "pt", "th", "zip"].contains(&ext_of(p).as_str())
+                && p.file_stem().map(|n| n.to_string_lossy().to_lowercase()).and_then(|n| n.rsplit_once('-').map(|x| x.1.to_string())).map(|h| h.len() >= 8 && h.bytes().all(|b| b.is_ascii_hexdigit())).unwrap_or(false);
+            !downloaded
+        }
+        _ => true,
+    }
+}
+
+// left out of a clean: by its name, or this very folder
+pub fn left(exclude: &HashSet<String>, path: &Path, name: &str) -> bool { exclude.contains(name) || exclude.contains(&*path.to_string_lossy()) }
+
 // the first sentence of a note, for the short summary
 pub fn first(t: &str) -> String {
     match t.find(". ") { Some(i) if i > 0 && i < 160 => t[..=i].to_string(), _ => t.to_string() }
@@ -175,7 +204,7 @@ impl Cat {
     }
     pub fn stay(&self) -> u64 { self.yours.saturating_sub(if self.plus() { self.picked_now() } else { 0 }) + self.kept }
     pub fn stay_line(&self) -> String {
-        if self.stay() < 1 << 20 { String::new() } else if self.yours == 0 { format!("{} kept by you", fmt(self.kept)) } else { format!("{} stays", fmt(self.stay())) }
+        if self.stay() < 1 << 20 { String::new() } else if self.yours == 0 { format!("{} unticked by you", fmt(self.kept)) } else { format!("{} stays", fmt(self.stay())) }
     }
     pub fn work(&self) -> bool { !self.comes_back || !self.picks.is_empty() && (self.own_files_stay || self.picks.iter().any(|p| self.stays(p, true))) }
     pub fn remembered(&self) -> bool { self.comes_back && self.level != Level::Caution && self.kind != Kind::Trash }
@@ -183,6 +212,7 @@ impl Cat {
     pub fn goes_to_trash(&self, choice: bool, any_work: bool) -> bool { choice && self.kind != Kind::Trash && (!any_work || self.work()) }
     // Something in this tool's folder that could be work (your documents, an AI tool's working folder): it is left where it is.
     pub fn stays(&self, p: &Path, dir: bool) -> bool {
+        if self.keep_like.as_deref().map(|k| kept_like(k, p)).unwrap_or(false) { return true; }
         if !self.own_files_stay && self.keep_inside.is_empty() { return false; }
         let rel = match self.roots.iter().filter_map(|r| p.strip_prefix(r).ok()).next() { Some(r) => r, None => return false };
         let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect();
@@ -205,7 +235,41 @@ impl Cat {
     // its folders that may be cleaned, listed and picked from: real ones (never a link), never personal ones
     pub fn usable_roots(&self) -> Vec<PathBuf> {
         if self.refused().is_some() { return vec![]; }
-        self.roots.iter().filter(|r| is_dir(r) && is_safe_root(r, self.admin, self.extensions.is_some() && self.top_level_only)).cloned().collect()
+        let downloads = self.extensions.is_some() && self.top_level_only;
+        self.roots.iter().filter(|r| is_dir(r) && is_safe_root(r, self.admin, downloads) && (self.admin || really_fine(r, downloads, &[]))).cloned().collect()
+    }
+    // what it leaves alone: names, and whole folders that are another item's
+    pub fn leave(&self) -> HashSet<String> {
+        let mut s = self.exclude.clone();
+        for p in &self.elsewhere { for r in expand(p) { for d in dirs(&r) { s.insert(d.to_string_lossy().to_string()); } } }
+        for w in &self.within { s.insert(w.to_string_lossy().to_string()); }
+        s
+    }
+    // Held back: recent work, or render frames with no finished video. Said on the row, and ticked only by you.
+    pub fn held_back(&self) -> u64 {
+        if self.level == Level::Caution && self.held >= 1 << 20 && (self.kind == Kind::Frames || self.age_choice() && self.age_minutes >= DAY) { self.held } else { 0 }
+    }
+    pub fn only_held(&self) -> bool { self.bytes == 0 && self.files == 0 && self.held_back() > 0 }
+    // what's held and not ticked inside yet
+    pub fn held_now(&self) -> u64 { self.held_back().saturating_sub(self.picked_now()) }
+    pub fn held_line(&self) -> String {
+        let (x, age) = (fmt(self.held_back()), fmt_age(self.age_minutes));
+        let mut s = match (self.kind == Kind::Frames, self.only_held()) {
+            (true, true) => "Held back. Open to see why, and to choose".to_string(),
+            (true, false) => format!("{} more is held back, open to choose", x),
+            (false, true) => format!("Used in the last {}, so it's held back. Open to choose", age),
+            (false, false) => format!("{} newer is held back, open to choose", x),
+        };
+        if self.kept >= 1 << 20 { s.push_str(&format!("  \u{00B7}  {} unticked by you", fmt(self.kept))); }
+        s
+    }
+    // the ticked part that waits in the Trash, disk by disk: work goes there unless you say otherwise
+    pub fn bin_on(&self) -> Vec<&On> {
+        let mut v = Vec::new();
+        if self.admin || self.kind == Kind::Trash { return v; }
+        if self.checked && !self.comes_back { v.push(&self.on); }
+        if (self.picks_go() || self.partial()) && self.work() { v.push(&self.pick_on); }
+        v
     }
     // for a clean: frozen with everything that's kept at this moment
     pub fn freeze(&mut self) { self.kept_then.extend(keep::all()); self.kept_then.extend(custom::skip()); }
@@ -220,13 +284,13 @@ impl Cat {
     }
     // the two lines its open row shows: what it is, and what you'd lose
     pub fn plain_line(&self) -> String {
-        if self.is_custom { return if self.default_age == 0 { "A file you added." } else { "A folder you added." }.to_string(); }
+        if self.is_custom { return if self.default_age == 0 { "A file you added." } else if !self.within.is_empty() { "A folder you added. Part of it has a row of its own, so it isn't counted here." } else { "A folder you added." }.to_string(); }
         let what = self.plain.clone().unwrap_or_else(|| first(&self.what));
         let mut said = vec![what];
         said.extend(self.last_ran());
         let mine = self.stay() - self.kept;
         if mine >= 1 << 20 { said.push(format!("{} in here may be yours, so it stays until you tick it.", fmt(mine))); }
-        if self.kept >= 1 << 20 { said.push(format!("{} is kept by you.", fmt(self.kept))); }
+        if self.kept >= 1 << 20 { said.push(format!("{} you unticked stays.", fmt(self.kept))); }
         said.join(" ")
     }
     pub fn keep_line(&self) -> String {
@@ -245,6 +309,9 @@ pub struct Counter {
     pub on: On,         // while measuring: how much of bytes is on each disk
     pub yours: u64,     // while measuring: what stays, maybe your work or kept by you
     pub kept: u64,
+    pub held: u64,      // while measuring: too recent to go by itself
+    pub runs: Vec<crate::frames::Run>,
+    pub links: HashMap<(u64, u64), (u64, u64, u64, PathBuf)>,   // files with several names: how many, how many seen here, size, path
     pub skipped: u64,
     pub trashed: u64,   // bytes moved to the Trash (they come back only when the Trash is emptied)
     pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,              // Stop
@@ -256,6 +323,10 @@ impl Counter {
         self.bytes += size;
         if let Some(e) = self.on.get_mut(&dev) { e.1 += size; return; }
         self.on.insert(dev, (fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()), size));   // where it really is, past any link
+    }
+    // A file with other names elsewhere frees nothing until the last one goes: it counts only when all of them are in here.
+    fn settle(&mut self) {
+        for ((dev, _), (names, seen, size, path)) in std::mem::take(&mut self.links) { if seen >= names { self.put(&path, dev, size); } }
     }
     pub fn cancelled(&self) -> bool { self.cancel.as_ref().map(|c| c.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(false) }
 }
@@ -345,6 +416,11 @@ pub mod custom {
     // inside a folder you added: the files and sub-folders you unticked, which that item never cleans
     pub fn skip() -> Vec<String> { lines("your-folders-skip.txt") }
     pub fn is_skipped(p: &Path, list: &[String]) -> bool { list.iter().any(|k| p.starts_with(k)) }
+    // ticked again: these, and any folder around them you had unticked
+    pub fn release(paths: &[PathBuf]) {
+        let a: Vec<String> = skip().into_iter().filter(|k| !paths.iter().any(|p| p.starts_with(k))).collect();
+        write_lines("your-folders-skip.txt", &a);
+    }
     pub fn set_skipped(p: &str, on: bool) {
         let mut a: Vec<String> = skip().into_iter().filter(|x| x != p).collect();
         if on { a.push(p.to_string()); }
@@ -453,6 +529,17 @@ pub fn is_safe_root(p: &Path, admin: bool, allow_downloads: bool) -> bool {
     p.starts_with(&h) || p.starts_with("/tmp") || p.starts_with("/var/tmp") || moved::may_clean(p)
 }
 
+// Where a folder really is, past any link on the way to it: never one of your personal or protected folders.
+fn really_fine(p: &Path, allow_downloads: bool, kept: &[String]) -> bool {
+    let real = match fs::canonicalize(p) { Ok(r) => r, Err(_) => return false };
+    if real == p { return true; }
+    let h = home();
+    let at = match fs::canonicalize(&h).ok().and_then(|rh| real.strip_prefix(rh).ok().map(|r| h.join(r))) { Some(a) => a, None => real.clone() };
+    if at == p { return true; }   // only your home itself is behind a link
+    if at == h || h.starts_with(&at) || keep::is_kept(&real, kept) || keep::is_kept(&at, kept) { return false; }
+    match personal_folder_of(&at) { Some(k) => allow_downloads && user_dirs().get("XDG_DOWNLOAD_DIR") == Some(&k), None => true }
+}
+
 fn fnmatch(pattern: &str, name: &str) -> bool {
     match (CString::new(pattern), CString::new(name)) {
         (Ok(p), Ok(n)) => unsafe { libc::fnmatch(p.as_ptr(), n.as_ptr(), 0) == 0 },
@@ -518,10 +605,11 @@ fn journal_usage() -> Option<u64> {
 // The items live in cleaners.json (built into the program); only what's on this PC gets a row.
 pub fn build() -> Vec<Cat> {
     let file: CleanersFile = serde_json::from_str(CLEANERS).expect("cleaners.json is valid (checked when it's built)");
-    let mut list = Vec::new();
+    let mut list: Vec<Cat> = Vec::new();
+    let places: HashMap<String, Vec<String>> = file.items.iter().map(|d| (d.id.clone(), d.paths.clone())).collect();
     for d in file.items {
         let age = parse_age(d.age.as_deref().unwrap_or("0"));
-        let kind = match d.kind.as_deref() { Some("subfolders") => Kind::Subfolders, Some("trash") => Kind::Trash, Some("journal") => Kind::Journal, _ => Kind::Contents };
+        let kind = match d.kind.as_deref() { Some("subfolders") => Kind::Subfolders, Some("trash") => Kind::Trash, Some("journal") => Kind::Journal, Some("frames") => Kind::Frames, _ => Kind::Contents };
         let level = match d.level.as_str() { "review" => Level::Review, "caution" => Level::Caution, _ => Level::Safe };
         let mut roots: Vec<PathBuf> = Vec::new();
         for p in &d.paths { for u in expand(p) { if !roots.contains(&u) { roots.push(u); } } }
@@ -533,12 +621,13 @@ pub fn build() -> Vec<Cat> {
             default_age: age, age_minutes: age, last_age: if age > 0 { age } else { 14 * DAY }, checked: level == Level::Safe,
             files: 0, bytes: 0, scanned: false, blocked: false,
             short: d.short, what: d.what, deletes: d.deletes, safe_text: d.safe, after: d.after,
-            plain: d.plain, keep_if: d.keep, names: d.names, by_chat: d.view.as_deref() == Some("chats"), used: d.used, own_files_stay: !d.leftovers.is_empty(), leftovers: d.leftovers, comes_back: d.comes_back, keep_inside: d.keep_inside,
+            plain: d.plain, keep_if: d.keep, names: d.names, by_chat: d.view.as_deref() == Some("chats"), sessions: d.view.as_deref() == Some("sessions"),
+            elsewhere: d.elsewhere.and_then(|e| places.get(&e).cloned()).unwrap_or_default(), linked: d.linked, keep_like: d.keep_like, used: d.used, own_files_stay: !d.leftovers.is_empty(), leftovers: d.leftovers, comes_back: d.comes_back, keep_inside: d.keep_inside,
             titles: d.titles.iter().filter_map(|t| t.split_once('|')).map(|(p, t)| (p.to_string(), t.to_string())).collect(),
             ..Default::default()
         };
         let installed = match c.kind {
-            Kind::Trash => true,
+            Kind::Trash | Kind::Frames => true,
             Kind::Journal => journal_installed(),
             _ => c.roots.iter().any(|r| is_dir(r)),
         };
@@ -562,7 +651,12 @@ pub fn build() -> Vec<Cat> {
             });
             continue;
         }
+        // what has a row of its own already is counted there, not here too
+        let within: Vec<PathBuf> = list.iter().filter(|c| !c.is_custom && !c.own_files_stay && c.extensions.is_none() && !c.top_level_only)
+            .flat_map(|c| c.roots.iter()).filter(|r| **r != path && r.starts_with(&path) && is_dir(r)).cloned()
+            .chain(custom::all().iter().map(PathBuf::from).filter(|r| *r != path && r.starts_with(&path) && is_dir(r))).collect();
         list.push(Cat {
+            within,
             id: format!("custom:{}", p), name: format!("{}  (your folder)", name), level: Level::Caution, kind: Kind::Contents,
             admin: false, roots: vec![path], exclude: HashSet::new(), extensions: None, top_level_only: false, is_custom: true,
             default_age: 30 * DAY, age_minutes: 30 * DAY, last_age: 30 * DAY, checked: false, files: 0, bytes: 0, scanned: false, blocked: false,
@@ -598,7 +692,7 @@ fn walk_as(root: &Path, exclude: &HashSet<String>, kept: &[String], owner: u32, 
             if ft.is_symlink() { continue; }
             if ft.is_dir() {
                 let name = e.file_name().to_string_lossy().to_string();
-                if exclude.contains(&name) || keep::is_kept(&path, kept) || m.dev() != dev || m.uid() != owner { continue; }
+                if left(exclude, &path, &name) || keep::is_kept(&path, kept) || m.dev() != dev || m.uid() != owner { continue; }
                 stack.push(path);
             } else if ft.is_file() {
                 f(&path, &m);
@@ -607,7 +701,7 @@ fn walk_as(root: &Path, exclude: &HashSet<String>, kept: &[String], owner: u32, 
     }
 }
 
-fn newest(dir: &Path) -> SystemTime {
+pub fn newest(dir: &Path) -> SystemTime {
     let mut n = fs::symlink_metadata(dir).map(|m| age_time(&m)).unwrap_or(SystemTime::UNIX_EPOCH);
     walk(dir, &HashSet::new(), &[], &mut |_, m| { let t = age_time(m); if t > n { n = t; } });
     n
@@ -626,9 +720,11 @@ pub fn age_time(m: &fs::Metadata) -> SystemTime {
     if arrived > changed { arrived } else { changed }
 }
 
-// Deletes a file only if it's still old enough at that moment: you may have saved it since it was listed.
-fn remove_old(p: &Path, cut: SystemTime) -> bool {
-    fs::symlink_metadata(p).map(|m| age_time(&m) < cut).unwrap_or(false) && fs::remove_file(p).is_ok()
+// Deletes a file only if it's still old enough at that moment: you may have saved it since it was listed. Some(true): it
+// has another name elsewhere, so its space isn't free yet.
+fn remove_old(p: &Path, cut: SystemTime) -> Option<bool> {
+    let m = fs::symlink_metadata(p).ok()?;
+    if age_time(&m) < cut && fs::remove_file(p).is_ok() { Some(m.nlink() > 1) } else { None }
 }
 
 // Removes the empty folders this clean emptied, and empty folders older than the age rule; a folder a program made a
@@ -641,7 +737,7 @@ fn remove_empty_dirs(root: &Path, keep_root: bool, exclude: &HashSet<String>, ke
     while let Some(dir) = stack.pop() {
         for d in dirs(&dir) {
             let name = d.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            if exclude.contains(&name) || keep::is_kept(&d, kept) || stays(&d) { continue; }
+            if left(exclude, &d, &name) || keep::is_kept(&d, kept) || stays(&d) { continue; }
             // never another disk mounted inside, never someone else's folder
             match fs::symlink_metadata(&d) { Ok(m) if m.dev() == dev && m.uid() == owner => {}, _ => continue }
             stack.push(d.clone());
@@ -660,6 +756,12 @@ fn remove_empty_dirs(root: &Path, keep_root: bool, exclude: &HashSet<String>, ke
 }
 
 fn trash(path: &Path) -> bool {
+    let ok = trash_now(path);
+    if ok { crate::lastclean::sent(path); }   // so one click can put it back
+    ok
+}
+
+fn trash_now(path: &Path) -> bool {
     if gio::File::for_path(path).trash(gio::Cancellable::NONE).is_ok() { return true; }
     // Linux has no Trash for /tmp when it's a disk of its own (often in memory): copied to yours, then removed here
     (path.starts_with("/tmp") || path.starts_with("/var/tmp")) && home_trash(path, &glib::user_data_dir().join("Trash")).is_ok()
@@ -709,7 +811,7 @@ pub fn home_trash(path: &Path, bin: &Path) -> std::io::Result<()> {
     if left { Err(Error::from(ErrorKind::Other)) } else { Ok(()) }
 }
 
-fn copy_all(from: &Path, to: &Path, done: &mut Vec<(PathBuf, fs::Metadata)>) -> std::io::Result<()> {
+pub fn copy_all(from: &Path, to: &Path, done: &mut Vec<(PathBuf, fs::Metadata)>) -> std::io::Result<()> {
     let m = fs::symlink_metadata(from)?;
     done.push((from.to_path_buf(), m.clone()));
     if m.is_dir() {
@@ -731,6 +833,7 @@ struct Sweep<'a> {
     wants: &'a dyn Fn(&Path, &fs::Metadata) -> bool,
     delete: bool,
     to_trash: bool,
+    share: u64,                     // measuring: from this size up, a file with several names is counted once, and only if it would really go
     in_order: bool,                 // chats: one file at a time, because a chat goes before its name file
     touched: HashSet<PathBuf>,      // folders this clean took files out of
     next: Vec<(PathBuf, u64, SystemTime)>,      // decided, waiting to be deleted together
@@ -742,14 +845,20 @@ struct Bundle { path: PathBuf, bytes: u64, files: u64, whole: bool, loose: Vec<P
 
 impl<'a> Sweep<'a> {
     fn new(exclude: &'a HashSet<String>, kept: &'a [String], wants: &'a dyn Fn(&Path, &fs::Metadata) -> bool, delete: bool, to_trash: bool, in_order: bool) -> Self {
-        Sweep { exclude, kept, me: uid(), wants, delete, to_trash, in_order, touched: HashSet::new(), next: Vec::new(), again: Vec::new() }
+        Sweep { exclude, kept, me: uid(), wants, delete, to_trash, share: u64::MAX, in_order, touched: HashSet::new(), next: Vec::new(), again: Vec::new() }
     }
 
     fn file(&mut self, path: &Path, m: &fs::Metadata, cut: SystemTime, cnt: &mut Counter) {
         if cnt.cancelled() || !(self.wants)(path, m) { return; }
-        if age_time(m) >= cut { if self.delete { cnt.skipped += 1; } return; }
-        let size = size_of(m);
-        if !self.delete { cnt.files += 1; cnt.put(path, m.dev(), size); return; }
+        let mut size = size_of(m);
+        if age_time(m) >= cut { if self.delete { cnt.skipped += 1; } else { cnt.held += size; } return; }
+        if !self.delete {
+            cnt.files += 1;
+            if m.nlink() > 1 && size >= self.share { cnt.links.entry((m.dev(), m.ino())).or_insert_with(|| (m.nlink(), 0, size, path.to_path_buf())).1 += 1; }
+            else { cnt.put(path, m.dev(), size); }
+            return;
+        }
+        if !self.to_trash && self.in_order && m.nlink() > 1 { size = 0; }
         if self.to_trash || self.in_order {
             let ok = if self.to_trash { trash(path) } else { fs::remove_file(path).is_ok() };
             self.gone(path, size, ok, cnt);
@@ -775,7 +884,7 @@ impl<'a> Sweep<'a> {
         let workers = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(2, 6).min(now.len() / 4 + 1);
         let stop = cnt.cancel.clone();
         let at = std::sync::atomic::AtomicUsize::new(0);
-        let (tx, rx) = std::sync::mpsc::channel::<(usize, bool)>();
+        let (tx, rx) = std::sync::mpsc::channel::<(usize, Option<bool>)>();
         std::thread::scope(|s| {
             for _ in 0..workers {
                 let (now, at, stop, tx) = (&now, &at, &stop, tx.clone());
@@ -787,7 +896,7 @@ impl<'a> Sweep<'a> {
                 });
             }
             drop(tx);
-            for (i, ok) in rx.iter() { if ok { self.gone(&now[i].0, now[i].1, true, cnt); } else { self.again.push(now[i].clone()); } }
+            for (i, went) in rx.iter() { match went { Some(shared) => self.gone(&now[i].0, if shared { 0 } else { now[i].1 }, true, cnt), None => self.again.push(now[i].clone()) } }
         });
     }
 
@@ -795,8 +904,8 @@ impl<'a> Sweep<'a> {
         self.send(cnt);
         for (p, size, cut) in std::mem::take(&mut self.again) {
             if cnt.cancelled() { break; }
-            let ok = remove_old(&p, cut);
-            self.gone(&p, size, ok, cnt);
+            let went = remove_old(&p, cut);
+            self.gone(&p, if went == Some(true) { 0 } else { size }, went.is_some(), cnt);
         }
     }
 
@@ -828,7 +937,7 @@ impl<'a> Sweep<'a> {
 
     fn enters(&self, p: &Path, m: &fs::Metadata, dev: u64) -> bool {
         let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        !self.exclude.contains(&name) && !keep::is_kept(p, self.kept) && m.dev() == dev && m.uid() == self.me
+        !left(self.exclude, p, &name) && !keep::is_kept(p, self.kept) && m.dev() == dev && m.uid() == self.me
     }
 
     // What's in a folder, and whether all of it goes. Anything unreadable, unknown, linked or kept: not whole.
@@ -879,7 +988,7 @@ impl<'a> Sweep<'a> {
 }
 
 // What you kept or protected inside a folder: never cleaned, but its size is shown.
-fn hold_kept(c: &Cat, root: &Path, me: u32, cnt: &mut Counter) {
+fn hold_kept(c: &Cat, root: &Path, leave: &HashSet<String>, me: u32, cnt: &mut Counter) {
     let mut list = keep::all();
     list.extend(custom::skip());
     list.extend(c.kept_then.iter().cloned());
@@ -888,7 +997,7 @@ fn hold_kept(c: &Cat, root: &Path, me: u32, cnt: &mut Counter) {
     let at: Vec<PathBuf> = if list.iter().any(|k| root.starts_with(k)) { vec![root.to_path_buf()] } else {
         list.iter().map(PathBuf::from).filter(|k| k.starts_with(root) && !list.iter().any(|q| Path::new(q) != k.as_path() && k.starts_with(q))).collect()
     };
-    for d in at.iter().filter(|d| is_dir(d)) { walk_as(d, &c.exclude, &[], me, &mut |_, m| cnt.kept += size_of(m)); }   // a single file is counted with the rest
+    for d in at.iter().filter(|d| is_dir(d)) { walk_as(d, leave, &[], me, &mut |_, m| cnt.kept += size_of(m)); }   // a single file is counted with the rest
 }
 
 // Measure (delete = false) or clean (delete = true) one item.
@@ -911,18 +1020,33 @@ pub fn process(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter) {
         return;
     }
     if delete && c.partial() { process_picks(c, true, to_trash, cnt); return; }   // only what you picked
+    if c.kind == Kind::Frames { process_frames(c, delete, to_trash, cnt, true); return; }
     let cutoff = SystemTime::now() - Duration::from_secs(c.age_minutes as u64 * 60);
     let mut kept = keep::all();
     kept.extend(keep::builtin());   // Space Hunter itself, always
     kept.extend(c.kept_then.iter().cloned());
     if !c.admin { kept.extend(custom::skip()); }   // what you unticked under "What's inside"
+    let leave = c.leave();
+    let busy = if c.by_chat { crate::chats::busy_ids(c) } else { HashSet::new() };   // a chat used in the last hour stays whole
+    // in a folder you added, a project's history stays whole for as long as anything in that project is newer than the age
+    let projects: std::cell::RefCell<HashMap<PathBuf, bool>> = Default::default();
+    let live_history = |path: &Path| -> bool {
+        if !c.is_custom || c.age_minutes == 0 { return false; }
+        let git = match path.ancestors().filter(|a| a.file_name().map(|n| n == ".git" || n == ".hg" || n == ".svn").unwrap_or(false)).last().and_then(|a| a.parent()) { Some(g) => g.to_path_buf(), None => return false };
+        if !c.roots.iter().any(|r| git.starts_with(r)) { return false; }
+        if let Some(b) = projects.borrow().get(&git) { return *b; }
+        let b = newest(&git) >= cutoff;
+        projects.borrow_mut().insert(git, b);
+        b
+    };
     let me = uid();
     let root_user = is_root();
     let trash_it = to_trash && c.kind != Kind::Trash && !c.admin;   // emptying the Trash can't go to the Trash
     let wants = |path: &Path, m: &fs::Metadata| -> bool {
         if let Some(ext) = &c.extensions { if !ext.contains(&ext_of(path)) { return false; } }
-        if c.stays(path, false) || c.by_chat && crate::chats::is_name_of_live_chat(path) { return false; }
+        if c.stays(path, false) || c.by_chat && crate::chats::is_name_of_live_chat(path) || live_history(path) { return false; }
         if keep::is_kept(path, &kept) { return false; }
+        if !busy.is_empty() && c.roots.iter().find(|r| path.starts_with(r)).map(|r| busy.contains(&crate::chats::id_of(r, path))).unwrap_or(false) { return false; }
         // other people's and the system's files are never touched (system items are only measured here; the password
         // helper cleans them as root)
         root_user || m.uid() == me || c.admin && !delete
@@ -932,7 +1056,8 @@ pub fn process(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter) {
         if !holding { return; }
         if keep::is_kept(p, &kept) { cnt.kept += size_of(m); } else if c.stays(p, false) { cnt.yours += size_of(m); }
     };
-    let mut s = Sweep::new(&c.exclude, &kept, &wants, delete, trash_it, c.by_chat);
+    let mut s = Sweep::new(&leave, &kept, &wants, delete, trash_it, c.by_chat);
+    s.share = if c.linked { 16 << 10 } else if c.is_custom { 1 << 20 } else { u64::MAX };
     for root in &c.roots {
         if cnt.cancelled() { break; }
         let m = match fs::symlink_metadata(root) { Ok(m) => m, Err(_) => continue };
@@ -942,8 +1067,8 @@ pub fn process(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter) {
         }
         if !m.is_dir() { continue; }   // a linked root is never followed
         if !is_safe_root(root, c.admin, c.extensions.is_some() && c.top_level_only) { continue; }
-        if holding { hold_kept(c, root, me, cnt); }
-        if keep::is_kept(root, &kept) { continue; }
+        if holding { hold_kept(c, root, &leave, me, cnt); }
+        if keep::is_kept(root, &kept) || !c.admin && !really_fine(root, c.extensions.is_some() && c.top_level_only, &kept) { continue; }
         match c.kind {
             Kind::Contents | Kind::Trash => {
                 if c.top_level_only {
@@ -955,26 +1080,62 @@ pub fn process(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter) {
                     s.finish(cnt);
                 } else if delete {
                     s.clear(root, false, cutoff, cnt);
-                    remove_empty_dirs(root, true, &c.exclude, &kept, me, cutoff, &s.touched, &|d| c.stays(d, true));
+                    remove_empty_dirs(root, true, &leave, &kept, me, cutoff, &s.touched, &|d| c.stays(d, true) || live_history(d));
                 } else {
                     let owner = if c.admin { fs::symlink_metadata(root).map(|m| m.uid()).unwrap_or(me) } else { me };
-                    walk_as(root, &c.exclude, &kept, owner, &mut |p, fm| { hold(p, fm, cnt); s.file(p, fm, cutoff, cnt) });
+                    walk_as(root, &leave, &kept, owner, &mut |p, fm| { hold(p, fm, cnt); s.file(p, fm, cutoff, cnt) });
                 }
             }
             Kind::Subfolders => {
                 for sub in dirs(root) {
                     if cnt.cancelled() { break; }
-                    if keep::is_kept(&sub, &kept) || newest(&sub) >= cutoff { continue; }
+                    if keep::is_kept(&sub, &kept) || left(&leave, &sub, &sub.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()) { continue; }
+                    let recent = newest(&sub) >= cutoff;
+                    if recent && delete || c.sessions && crate::chats::folder_busy(&sub) { continue; }   // somebody works in there: not even offered
+                    if recent {
+                        if fs::symlink_metadata(&sub).map(|m| m.uid() == me).unwrap_or(false) { walk(&sub, &leave, &kept, &mut |p, fm| if wants(p, fm) { cnt.held += size_of(fm) }); }
+                        continue;
+                    }
                     let far = SystemTime::now() + Duration::from_secs(3600);
                     if fs::symlink_metadata(&sub).map(|m| m.uid() != me).unwrap_or(true) { continue; }
-                    if !delete { walk(&sub, &c.exclude, &kept, &mut |p, fm| { hold(p, fm, cnt); s.file(p, fm, far, cnt) }); continue; }
+                    if !delete { walk(&sub, &leave, &kept, &mut |p, fm| { hold(p, fm, cnt); s.file(p, fm, far, cnt) }); continue; }
                     s.clear(&sub, true, far, cnt);
-                    remove_empty_dirs(&sub, false, &c.exclude, &kept, me, far, &HashSet::new(), &|d| c.stays(d, true));
+                    remove_empty_dirs(&sub, false, &leave, &kept, me, far, &HashSet::new(), &|d| c.stays(d, true));
                 }
             }
-            Kind::Journal => {}
+            Kind::Journal | Kind::Frames => {}
         }
     }
+    if !delete { cnt.settle(); }
+}
+
+// Render leftovers. all: every run that may go by itself; otherwise only the ones you ticked. Each is looked at again just
+// before it goes.
+fn process_frames(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter, all: bool) {
+    let runs = if delete && !c.runs.is_empty() { c.runs.clone() } else { crate::frames::find(cnt.cancel.clone()) };
+    let mut kept = keep::all();
+    kept.extend(keep::builtin());
+    kept.extend(custom::skip());
+    kept.extend(c.kept_then.iter().cloned());
+    let (me, none) = (uid(), HashSet::new());
+    for r in &runs {
+        if cnt.cancelled() { break; }
+        if !all && !c.picks.contains(&r.key()) { continue; }
+        if !delete {
+            if r.firm || !all && c.checked && r.why.is_none() { continue; }
+            if all && r.why.is_some() { cnt.held += r.bytes; } else { cnt.files += r.count; cnt.put(&r.dir, r.dev, r.bytes); }
+            continue;
+        }
+        if all && r.why.is_some() { continue; }
+        let now = crate::frames::again(r);
+        let fine = now.as_ref().map(|n| !n.firm && (n.why.is_none() || r.why.is_some())).unwrap_or(false);
+        if !fine || keep::is_kept(&r.dir, &kept) { cnt.skipped += r.count; continue; }
+        let wants = |p: &Path, m: &fs::Metadata| -> bool { r.owns(p) && m.uid() == me && !keep::is_kept(p, &kept) };
+        let mut s = Sweep::new(&none, &kept, &wants, true, to_trash, false);
+        s.clear(&r.dir, true, crate::chats::hour_ago(), cnt);
+        if s.touched.contains(&r.dir) { let _ = fs::remove_dir(&r.dir); }   // only if that emptied it
+    }
+    if !delete && all { cnt.runs = runs; }
 }
 
 // The files and folders picked by hand in an unticked item (measure with delete = false, clean with delete = true).
@@ -982,6 +1143,7 @@ pub fn process(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter) {
 // picked folder is covered by it, and protected, kept and "always keep" files, excluded folders, links, other people's
 // files and other disks still stay.
 pub fn process_picks(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter) {
+    if c.kind == Kind::Frames && !keep::unread() { process_frames(c, delete, to_trash, cnt, false); return; }
     if keep::unread() || c.admin || c.blocked || c.refused().is_some() || !matches!(c.kind, Kind::Contents | Kind::Subfolders) { return; }
     if c.by_chat { process_chats(c, delete, to_trash, cnt); return; }
     let mut kept = keep::all();
@@ -990,9 +1152,11 @@ pub fn process_picks(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter) {
     kept.extend(c.kept_then.iter().cloned());
     let me = uid();
     let root_user = is_root();
+    let leave = c.leave();
     // the item's own folders, by the same rules as a normal clean
     let roots: Vec<(PathBuf, u64)> = c.roots.iter().filter_map(|r| {
         let m = fs::symlink_metadata(r).ok()?;
+        if !really_fine(r, c.extensions.is_some() && c.top_level_only, &kept) { return None; }
         if !m.is_dir() || !is_safe_root(r, false, c.extensions.is_some() && c.top_level_only) || keep::is_kept(r, &kept) { return None; }
         Some((r.clone(), m.dev()))
     }).collect();
@@ -1009,7 +1173,9 @@ pub fn process_picks(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter) {
         !keep::is_kept(path, &kept) && (root_user || m.uid() == me)   // other people's and the system's files are never touched
     };
     let far = SystemTime::now() + Duration::from_secs(3650 * 86400);   // picked by hand: whatever its age
-    let mut s = Sweep::new(&c.exclude, &kept, &wants, delete, to_trash, false);
+    let mut s = Sweep::new(&leave, &kept, &wants, delete, to_trash, false);
+    s.share = if c.linked { 16 << 10 } else if c.is_custom { 1 << 20 } else { u64::MAX };
+    let cutoff = SystemTime::now() - Duration::from_secs(c.age_minutes as u64 * 60);
     for (p, root, dev) in &picks {
         if cnt.cancelled() { break; }
         if keep::is_kept(p, &kept) { continue; }
@@ -1021,26 +1187,33 @@ pub fn process_picks(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter) {
         let parts: Vec<_> = rel.components().collect();
         for (i, part) in parts.iter().enumerate() {
             way.push(part.as_os_str());
-            if c.exclude.contains(&part.as_os_str().to_string_lossy().to_string()) { fine = false; break; }
+            if left(&leave, &way, &part.as_os_str().to_string_lossy()) { fine = false; break; }
             if i + 1 == parts.len() { break; }
             match fs::symlink_metadata(&way) { Ok(m) if m.is_dir() && m.dev() == *dev && (root_user || m.uid() == me) => {}, _ => { fine = false; break; } }
         }
         if !fine { continue; }
+        if c.sessions {
+            let own = root.join(parts[0].as_os_str());
+            if crate::chats::folder_busy(&own) { continue; }   // in use: it stays, whatever is ticked
+            if !delete && c.checked && newest(&own) < cutoff { continue; }   // counted with the item itself
+        }
         if c.top_level_only && parts.len() != 1 { continue; }   // only files directly in the folder
         let m = match fs::symlink_metadata(p) { Ok(m) => m, Err(_) => continue };
         let ft = m.file_type();
         if ft.is_symlink() || m.dev() != *dev { continue; }
         if ft.is_file() { s.file(p, &m, far, cnt); continue; }
         if !ft.is_dir() || c.top_level_only || (!root_user && m.uid() != me) { continue; }
-        if !delete { walk_as(p, &c.exclude, &kept, me, &mut |fp, fm| s.file(fp, fm, far, cnt)); continue; }
+        if !delete { walk_as(p, &leave, &kept, me, &mut |fp, fm| s.file(fp, fm, far, cnt)); continue; }
         s.clear(p, true, far, cnt);
         // the picked folder goes too, once it's empty (only empty folders are removed)
-        if !cnt.cancelled() { remove_empty_dirs(p, false, &c.exclude, &kept, me, far, &s.touched, &|d| !c.may_pick(d)); }
+        if !cnt.cancelled() { remove_empty_dirs(p, false, &leave, &kept, me, far, &s.touched, &|d| !c.may_pick(d)); }
     }
     s.finish(cnt);
+    if !delete { cnt.settle(); }
 }
 
-// AI chats picked by pile or by chat: only what's older than the age, whatever is picked.
+// AI chats picked by pile or by chat: what's older than the age, and recent ones only by a tick of their own. Nothing of a
+// chat used in the last hour goes, whatever is picked.
 fn process_chats(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter) {
     let mut kept = keep::all();
     kept.extend(keep::builtin());
@@ -1049,13 +1222,19 @@ fn process_chats(c: &Cat, delete: bool, to_trash: bool, cnt: &mut Counter) {
     let (me, root_user) = (uid(), is_root());
     let cutoff = SystemTime::now() - Duration::from_secs(c.age_minutes as u64 * 60);
     let picks: Vec<PathBuf> = c.picks.iter().cloned().collect();
+    let any_new = picks.iter().any(|q| crate::chats::is_new(q));
+    let busy = crate::chats::busy_ids(c);
+    let counted = !delete && c.checked;   // the old ones are counted with the item itself
     let wants = |path: &Path, m: &fs::Metadata| -> bool {
-        crate::chats::picked(path, &picks) && !crate::chats::is_name_of_live_chat(path) && !keep::is_kept(path, &kept) && (root_user || m.uid() == me)
+        let fresh = age_time(m) >= cutoff;
+        (if fresh { any_new } else { !counted }) && crate::chats::picked(path, &picks, fresh)
+            && !c.roots.iter().find(|r| path.starts_with(r)).map(|r| busy.contains(&crate::chats::id_of(r, path))).unwrap_or(true) && !crate::chats::is_name_of_live_chat(path) && !keep::is_kept(path, &kept) && (root_user || m.uid() == me)
     };
+    let cutoff = if any_new { cutoff.max(crate::chats::hour_ago()) } else { cutoff };
     let mut s = Sweep::new(&c.exclude, &kept, &wants, delete, to_trash, true);
     for root in &c.roots {
         if cnt.cancelled() { break; }
-        if !is_dir(root) || !is_safe_root(root, false, false) || keep::is_kept(root, &kept) { continue; }
+        if !is_dir(root) || !is_safe_root(root, false, false) || keep::is_kept(root, &kept) || !really_fine(root, false, &kept) { continue; }
         if !delete { walk_as(root, &c.exclude, &kept, me, &mut |p, m| s.file(p, m, cutoff, cnt)); continue; }
         s.clear(root, false, cutoff, cnt);
         remove_empty_dirs(root, true, &c.exclude, &kept, me, SystemTime::UNIX_EPOCH, &s.touched, &|_| false);   // only folders this clean emptied
@@ -1125,7 +1304,7 @@ pub mod settings {
             if let Some(c) = cats.iter_mut().find(|c| c.id == p[0]) {
                 if c.refused().is_none() { c.checked = p[1] == "1" && c.remembered(); }   // what could be work is ticked for one clean, never remembered
                 // no age on caches and the like: they are cleaned all at once
-                if let Ok(a) = p[2].parse::<u32>() { c.age_minutes = if matches!(c.kind, Kind::Contents | Kind::Subfolders) && !c.age_choice() { 0 } else { a }; }
+                if let Ok(a) = p[2].parse::<u32>() { c.age_minutes = if matches!(c.kind, Kind::Contents | Kind::Subfolders) && !c.age_choice() { 0 } else if !c.comes_back && a < DAY { c.default_age } else { a }; }   // recent work is never offered by itself the next time
                 if let Ok(a) = p[3].parse::<u32>() { if a > 0 { c.last_age = a; } }
             }
         }
@@ -1176,7 +1355,7 @@ pub fn tier_explain(l: Level) -> &'static str {
     match l {
         Level::Safe => "Caches, temp files and leftovers that apps and Linux rebuild or no longer need. Your files, logins and passwords aren't touched.",
         Level::Review => "Things that download again when they're needed, or history you might still want.",
-        Level::Caution => "Old AI agent chats and workspaces, old installers in Downloads, and folders you added. Nothing here is ticked for you.",
+        Level::Caution => "AI chats and the files they made, video render leftovers, old installers in Downloads, and folders you added. Nothing here is ticked for you.",
     }
 }
 
@@ -1192,8 +1371,9 @@ pub fn tier_cta(l: Level) -> &'static str {
 // ~/.claude, and what sits beside it with the same name: ~/.claude.json, ~/.vscode-insiders. Also the real folder when one
 // of these is a link (~/.claude -> ~/dotfiles/claude), and single settings files right in the home folder.
 fn is_home_settings(p: &Path, h: &Path) -> bool {
-    const NAMES: [&str; 38] = [".claude", ".codex", ".gemini", ".cursor", ".vscode", ".config", ".copilot", ".continue", ".aider", ".windsurf", ".codeium", ".antigravity",
-        ".agents", ".openclaw", ".clawdbot", ".moltbot", ".moldbot", ".molten-glass", ".kiro", ".trae", ".roo", ".cline", ".kilo", ".kilocode", ".qwen", ".grok", ".factory", ".junie", ".devin", ".opencode", ".goose", ".amp", ".muse", ".manus", ".warp", ".ollama", ".lmstudio", ".jan"];
+    const NAMES: [&str; 55] = [".claude", ".codex", ".gemini", ".cursor", ".vscode", ".config", ".copilot", ".continue", ".aider", ".windsurf", ".codeium", ".antigravity",
+        ".agents", ".openclaw", ".clawdbot", ".moltbot", ".moldbot", ".molten-glass", ".kiro", ".trae", ".roo", ".cline", ".kilo", ".kilocode", ".qwen", ".grok", ".factory", ".junie", ".devin", ".opencode", ".goose", ".amp", ".muse", ".manus", ".warp", ".ollama", ".lmstudio", ".jan",
+        ".augment", ".amazonq", ".crush", ".hermes", ".openhands", ".vibe", ".zencoder", ".tabnine", ".codebuddy", ".iflow", ".plandex", ".mcp", ".n8n", ".pi", ".void", ".cagent", ".comate"];
     let rest = match p.strip_prefix(h) { Ok(r) => r, Err(_) => return false };
     let top = rest.components().next().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).unwrap_or_default();
     if rest.starts_with(".ollama/models") || rest.starts_with(".lmstudio/models") { return false; }   // downloaded models, not settings
@@ -1211,6 +1391,19 @@ fn is_home_settings(p: &Path, h: &Path) -> bool {
         }
     }
     top.starts_with('.') && rest.components().count() == 1 && fs::symlink_metadata(p).map(|m| m.is_file()).unwrap_or(false)
+}
+
+// A browser's own folder, wherever it was put: your saved logins are in it. Looks a few folders down, no further.
+fn holds_browser(p: &Path) -> bool {
+    let mut stack = vec![(p.to_path_buf(), 0)];
+    let mut n = 0;
+    while let Some((d, depth)) = stack.pop() {
+        n += 1;
+        if n > 3000 { return false; }
+        if ["Login Data", "logins.json", "key4.db"].iter().any(|f| fs::symlink_metadata(d.join(f)).is_ok()) { return true; }
+        if depth < 4 { for s in dirs(&d) { stack.push((s, depth + 1)); } }
+    }
+    false
 }
 
 // Can a folder or file from the Storage map go on the cleanup list? Ok, or the reason it can't.
@@ -1237,6 +1430,7 @@ pub fn can_add(p: &Path, existing: bool) -> Result<(), String> {
         return Err("a folder right in your home; it may hold your own files".into());
     }
     if keep::is_kept(p, &keep::all()) { return Err("it's a protected folder".into()); }
+    if !existing && is_dir(p) && holds_browser(p) { return Err("it holds a browser's saved logins".into()); }
     if !existing && custom::all().iter().any(|c| p.starts_with(c)) { return Err("it's already on the cleanup list".into()); }
     Ok(())
 }

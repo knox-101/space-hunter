@@ -4,6 +4,7 @@
 // cleanup list; nothing is deleted here) and the Protected folders window.
 
 use crate::engine::{self, fmt, Cat};
+use crate::grew::Growth;
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use rayon::prelude::*;
@@ -145,6 +146,7 @@ pub struct Storage {
     ring: gtk::DrawingArea, pbar: gtk::DrawingArea, pfrac: Cell<f64>,
     place_lbl: gtk::Label, place_btn: gtk::Button, pop: gtk::Popover, pop_box: gtk::Box,
     back: gtk::Button, crumbs: gtk::Box, add_here: gtk::Button,
+    grew: gtk::Box,   // what grew since the last look at this same place
     chart: gtk::DrawingArea, caption: gtk::Label, rows: gtk::Box, hint: gtk::Label,
     ctx: RefCell<Option<Arc<Ctx>>>,
     on_change: Rc<dyn Fn()>,
@@ -188,6 +190,9 @@ pub fn open(parent: &gtk::ApplicationWindow, cats: Vec<Cat>, on_change: Rc<dyn F
     pl.append(&place_lbl); pl.append(&label("\u{25BE}", "drive-text"));
     place_btn.set_child(Some(&pl)); place_btn.set_size_request(320, -1);
     keys.append(&place_btn);
+    let grew = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    grew.set_margin_start(12); grew.set_valign(gtk::Align::Center); grew.set_visible(false);
+    keys.append(&grew);
     let open_files = key("open in files", &[]);   // sits in the path bar, beside the folder it opens
     v.append(&keys);
     let pop = gtk::Popover::new(); pop.set_parent(&place_btn); pop.set_has_arrow(false);
@@ -223,7 +228,7 @@ pub fn open(parent: &gtk::ApplicationWindow, cats: Vec<Cat>, on_change: Rc<dyn F
     let s = Rc::new(Storage {
         sm: RefCell::new(Sm { root: None, path: Vec::new(), scanning: false, place, cats, blocks: Vec::new(), hover: None, spin: std::time::Instant::now(), changed: false, drill }),
         win, head, hero, unit, path_lbl, sub, ring, pbar, pfrac: Cell::new(0.0), place_lbl, place_btn, pop, pop_box,
-        back, crumbs, add_here, chart, caption, rows, hint, ctx: RefCell::new(None), on_change,
+        back, crumbs, add_here, grew, chart, caption, rows, hint, ctx: RefCell::new(None), on_change,
     });
 
     {
@@ -331,16 +336,18 @@ fn scan(s: &Rc<Storage>) {
     let target = if place.mount && place.total > 0 { place.total - place.free } else { 0 };
     s.place_lbl.set_text(&format!("{}  \u{00B7}  {} free", place.name, fmt(place.free)));
     s.place_btn.set_sensitive(false);
+    s.grew.set_visible(false);
     s.pbar.set_visible(true);
     s.path_lbl.set_text(""); s.sub.set_text("");
     show(s);
-    let (tx, rx) = mpsc::channel::<Node>();
+    let (tx, rx) = mpsc::channel::<(Node, Option<(std::time::SystemTime, Vec<Growth>)>)>();
     let c2 = ctx.clone();
     std::thread::spawn(move || {
         let mut root = Node::new(place.name.clone(), place.path.clone());
         fill(&mut root, &c2);
         total(&mut root);
-        let _ = tx.send(root);
+        let more = if c2.cancel.load(Ordering::Relaxed) { None } else { crate::grew::done(&root) };   // only when it got to the end
+        let _ = tx.send((root, more));
     });
     // the ring and the moving block are redrawn every frame while the scan runs (the numbers below change less often);
     // it stops when the scan ends or the map closes
@@ -361,7 +368,7 @@ fn scan(s: &Rc<Storage>) {
         crate::ui::align_to_glyph(&st.hero, &[st.head.upcast_ref::<gtk::Widget>(), st.pbar.upcast_ref::<gtk::Widget>(), st.path_lbl.upcast_ref::<gtk::Widget>(), st.sub.upcast_ref::<gtk::Widget>()]);
         st.pfrac.set(if target > 0 { (bytes as f64 / target as f64).min(1.0) } else { -1.0 });
         st.sub.set_text(&if target > 0 { format!("Measured {} of {} used  \u{00B7}  {}%", fmt(bytes), fmt(target), (bytes as f64 * 100.0 / target as f64).min(100.0) as u32) } else { format!("Measured {} so far", fmt(bytes)) });
-        if let Ok(root) = rx.try_recv() {
+        if let Ok((root, more)) = rx.try_recv() {
             let drill = {
                 let mut sm = st.sm.borrow_mut();
                 sm.root = Some(root); sm.scanning = false;
@@ -375,10 +382,48 @@ fn scan(s: &Rc<Storage>) {
             st.pbar.set_visible(false);
             st.ring.queue_draw();
             show(&st);
+            if let Some((since, list)) = more { show_growth(&st, since, &list); }
             return glib::ControlFlow::Break;
         }
         glib::ControlFlow::Continue
     });
+}
+
+// One quiet line beside the place key, only when something grew by 1 GB or more. Nothing is watched in between.
+fn show_growth(s: &Rc<Storage>, since: std::time::SystemTime, list: &[Growth]) {
+    clear(&s.grew);
+    if list.is_empty() { return; }
+    let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    top.append(&label(&format!("Grew most since {}", crate::trashlist::day(since)), "chart-caption"));
+    let forget = gtk::Button::with_label("Forget"); forget.add_css_class("link-btn");
+    forget.set_tooltip_text(Some("Erases the folder names and sizes noted to compare with"));
+    let st = s.clone();
+    forget.connect_clicked(move |_| { crate::grew::forget(); st.grew.set_visible(false); });
+    top.append(&forget);
+    s.grew.append(&top);
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 14);
+    for g in list {
+        let b = gtk::Button::with_label(&format!("{}  +{}", g.name, fmt(g.more)));
+        b.add_css_class("link-btn");
+        b.set_tooltip_text(Some(&g.path.to_string_lossy()));
+        let (st, p) = (s.clone(), g.path.clone());
+        b.connect_clicked(move |_| go_to(&st, &p));
+        row.append(&b);
+    }
+    s.grew.append(&row);
+    s.grew.set_visible(true);
+}
+
+fn go_to(s: &Rc<Storage>, p: &Path) {
+    let way = {
+        let sm = s.sm.borrow();
+        let mut n = match &sm.root { Some(r) => r, None => return };
+        let mut way = Vec::new();
+        while let Some(i) = n.kids.iter().position(|k| p.starts_with(&k.path)) { way.push(i); n = &n.kids[i]; }
+        way
+    };
+    s.sm.borrow_mut().path = way;
+    show(s);
 }
 
 fn go_into(s: &Rc<Storage>, i: usize) {
@@ -625,7 +670,7 @@ const BUILT_IN: [&str; 9] = [
     "Documents, Desktop, Pictures, Videos, Music, Public and Templates (in your system's language)",
     "Downloads (only old installers and archives can be cleaned, and only if you tick that item)",
     "App settings and installed tools (~/.config, ~/.local, .rustup, .cargo, .dotnet, Flatpak and Snap data): only their known caches are cleaned",
-    "Your code and project folders (Projects, src, code, dev)",
+    "Your code and project folders (Projects, src, code, dev): only long runs of numbered pictures made for a video can be cleaned, and only if you tick them",
     "Cloud folders (Dropbox, Nextcloud, ownCloud, OneDrive)",
     "Keys and sign-in settings (.ssh, .gnupg, .aws, .azure, .kube, .docker, password store, keyrings)",
     "AI agents' memory folders (for example Claude Code's memory)",

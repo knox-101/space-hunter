@@ -2,7 +2,7 @@
   "about": "Space Hunter's cleanup items for Linux. Each item is one row in the app. See CONTRIBUTING.md for every field. Items with \"admin\": true clean system folders after one password prompt; their folders must also be on the built-in list in linux/src/engine.rs.",
   "items": [
     {
-      "id": "temp", "name": "Old temporary files", "level": "safe", "comesBack": true, "age": "1d",
+      "id": "temp", "elsewhere": "aitemp", "name": "Old temporary files", "level": "safe", "comesBack": true, "age": "1d",
       "paths": ["/tmp", "/var/tmp"],
       "short": "Apps recreate what they need",
       "what": "Scratch files that apps, installers and AI agents such as Claude Code or Codex leave in /tmp and /var/tmp.",
@@ -74,7 +74,7 @@
       "keepInside": ["LocalHistory"]
     },
     {
-      "id": "devcaches", "name": "npm, Yarn, pip and uv download caches", "level": "safe", "comesBack": true, "age": "0",
+      "id": "devcaches", "linked": true, "name": "npm, Yarn, pip and uv download caches", "level": "safe", "comesBack": true, "age": "0",
       "paths": ["~/.npm/_cacache", "~/.cache/yarn", "~/.cache/pip", "~/.cache/uv", "~/.cache/pnpm"],
       "short": "Packages re-download on next install",
       "what": "Download caches for JavaScript and Python packages that you or an AI agent installed.",
@@ -147,11 +147,11 @@
       "after": "Downgrading a package needs internet."
     },
     {
-      "id": "hf", "name": "Downloaded AI models", "level": "review", "comesBack": true, "age": "0",
+      "id": "hf", "keepLike": "checkpoints", "name": "Downloaded AI models", "level": "review", "comesBack": true, "age": "0",
       "paths": ["~/.cache/huggingface/hub", "~/.cache/huggingface/xet", "~/.cache/torch/hub", "$MOVED_HF/hub"],
       "short": "Models re-download when used",
       "what": "AI models and datasets downloaded by Python tools (Hugging Face, PyTorch). Some are many GB each.",
-      "deletes": "Everything in those model folders.",
+      "deletes": "Everything in those model folders, but for checkpoints that don't look downloaded: those may be models you trained, so they stay until you tick them.",
       "safe": "Only if you don't need them offline.",
       "after": "Scripts download them again.",
       "plain": "AI models and data that Python tools downloaded.",
@@ -179,14 +179,14 @@
       "after": "The tool's next run is slower.",
       "plain": "Extra programs that AI tools such as Codex downloaded.",
       "keep": "Comes back by itself when the tool needs it.",
-      "keepInside": ["mcp-*"]
+      "keepInside": ["mcp-*", "ud-*"]
     },
     {
-      "id": "cargo", "name": "Rust (Cargo) downloads", "level": "review", "comesBack": true, "age": "0",
+      "id": "cargo", "keepLike": "git-checkouts", "name": "Rust (Cargo) downloads", "level": "review", "comesBack": true, "age": "0",
       "paths": ["~/.cargo/registry/cache", "~/.cargo/registry/src", "~/.cargo/git/checkouts"],
       "short": "Next build re-downloads crates",
       "what": "Cargo keeps every crate it downloaded, both packed and unpacked.",
-      "deletes": "The registry cache, unpacked sources and git checkouts. Installed tools in ~/.cargo/bin are kept.",
+      "deletes": "The registry cache and unpacked sources. Git checkouts can hold your own edits, so they stay until you tick them. Installed tools in ~/.cargo/bin are kept.",
       "safe": "Yes.",
       "after": "The next build downloads crates again and needs internet.",
       "plain": "Downloads for Rust projects.",
@@ -215,26 +215,58 @@
       "keep": "Comes back by itself, but the next build is slow. Keep it if you installed your own libraries here."
     },
     {
-      "id": "transcripts", "name": "Old AI chats (Claude Code, Codex)", "level": "caution", "age": "14d",
+      "id": "streaming", "name": "Streaming caches (Stremio)", "level": "review", "comesBack": true, "age": "0",
+      "paths": ["~/.stremio-server/stremio-cache"],
+      "short": "Streams again next time",
+      "what": "Stremio keeps the video it streamed, so it starts quicker next time.",
+      "deletes": "Those saved copies. Your library and watch list stay.",
+      "safe": "Yes. Close Stremio first.",
+      "after": "The same film streams from the internet again.",
+      "plain": "Parts of films and shows Stremio saved while you played them.",
+      "keep": "Comes back as you watch."
+    },
+    {
+      "id": "transcripts", "name": "AI chats (Claude Code, Codex)", "level": "caution", "age": "14d",
       "paths": ["~/.claude/projects", "~/.claude/file-history", "~/.codex/sessions", "$MOVED_CLAUDE/projects", "$MOVED_CLAUDE/file-history", "$MOVED_CODEX/sessions"], "exclude": ["memory"], "view": "chats",
       "short": "They go to the Trash until you empty it",
       "what": "AI coding agents such as Claude Code (~/.claude) and Codex (~/.codex) save every conversation, sub-tasks and big tool outputs, plus checkpoints for undo.",
       "deletes": "Conversation and checkpoint files not changed within the age you set. Agents' memory folders (such as Claude's memory) are always skipped.",
-      "safe": "Only for conversations you'll never reopen. Recent ones are protected by the age rule.",
+      "safe": "Only for conversations you'll never reopen. Recent ones are listed apart and never ticked for you; chats used in the last hour always stay.",
       "after": "Those conversations can't be resumed or rewound.",
       "plain": "Conversations saved by Claude Code and Codex.",
       "keep": "Check first. They go to the Trash, so you can still put them back."
     },
     {
-      "id": "aitemp", "name": "AI tools' working files (Temp)", "level": "caution", "age": "14d", "kind": "subfolders",
-      "paths": ["/tmp/claude*", "/tmp/codex*", "/tmp/gemini*", "/tmp/cursor*", "/tmp/antigravity*", "/tmp/windsurf*", "/tmp/copilot*", "/tmp/opencode*", "/tmp/openclaw*", "/tmp/aider*", "/tmp/goose*", "/tmp/kiro*", "/tmp/cline*", "/tmp/roo-*", "/tmp/kilo*", "/tmp/qwen*", "/tmp/amp-*", "/tmp/trae*", "/tmp/muse-*", "/tmp/manus*", "/tmp/devin*", "/tmp/grok*", "/tmp/droid-*", "/tmp/factory-*", "/tmp/junie*", "/tmp/warp-*", "/tmp/zed-*", "/tmp/playwright-mcp*", "/var/tmp/claude*", "/var/tmp/codex*", "/var/tmp/gemini*", "/var/tmp/cursor*", "/var/tmp/antigravity*", "/var/tmp/windsurf*", "/var/tmp/copilot*", "/var/tmp/opencode*", "/var/tmp/openclaw*", "/var/tmp/aider*", "/var/tmp/goose*", "/var/tmp/kiro*", "/var/tmp/cline*", "/var/tmp/roo-*", "/var/tmp/kilo*", "/var/tmp/qwen*", "/var/tmp/amp-*", "/var/tmp/trae*", "/var/tmp/muse-*", "/var/tmp/manus*", "/var/tmp/devin*", "/var/tmp/grok*", "/var/tmp/droid-*", "/var/tmp/factory-*", "/var/tmp/junie*", "/var/tmp/warp-*", "/var/tmp/zed-*", "/var/tmp/playwright-mcp*"],
+      "id": "aitemp", "view": "sessions", "name": "AI tools' working files (Temp)", "level": "caution", "age": "14d", "kind": "subfolders",
+      "paths": ["/tmp/claude*/*", "/tmp/.claude*", "/tmp/codex*", "/tmp/gemini*", "/tmp/cursor*", "/tmp/antigravity*", "/tmp/windsurf*", "/tmp/copilot*", "/tmp/opencode*", "/tmp/openclaw*", "/tmp/aider*", "/tmp/goose*", "/tmp/kiro*", "/tmp/cline*", "/tmp/roo-*", "/tmp/kilo*", "/tmp/qwen*", "/tmp/amp-*", "/tmp/trae*", "/tmp/muse-*", "/tmp/manus*", "/tmp/devin*", "/tmp/grok*", "/tmp/droid-*", "/tmp/factory-*", "/tmp/junie*", "/tmp/warp-*", "/tmp/zed-*", "/tmp/playwright-mcp*", "/var/tmp/claude*/*", "/var/tmp/.claude*", "/var/tmp/codex*", "/var/tmp/gemini*", "/var/tmp/cursor*", "/var/tmp/antigravity*", "/var/tmp/windsurf*", "/var/tmp/copilot*", "/var/tmp/opencode*", "/var/tmp/openclaw*", "/var/tmp/aider*", "/var/tmp/goose*", "/var/tmp/kiro*", "/var/tmp/cline*", "/var/tmp/roo-*", "/var/tmp/kilo*", "/var/tmp/qwen*", "/var/tmp/amp-*", "/var/tmp/trae*", "/var/tmp/muse-*", "/var/tmp/manus*", "/var/tmp/devin*", "/var/tmp/grok*", "/var/tmp/droid-*", "/var/tmp/factory-*", "/var/tmp/junie*", "/var/tmp/warp-*", "/var/tmp/zed-*", "/var/tmp/playwright-mcp*"],
       "short": "May hold real work",
-      "plain": "Scripts, pictures and drafts AI tools made in the temporary folder while working.",
+      "plain": "Scripts, pictures and drafts AI tools made in the temporary folder. The chats themselves stay.",
       "keep": "Check first. Some may be your work. It goes to the Trash, so you can still put it back.",
       "what": "AI agents such as Claude Code or Codex work in the temporary folder. Most of it is scratch, but a script or picture you never saved elsewhere may live only there.",
-      "deletes": "Whole chat folders where nothing has changed within the age you set.",
+      "deletes": "Whole chat folders where nothing has changed within the age you set, and newer ones you tick yourself.",
       "safe": "CAREFUL: these can hold real work. Open the folders below and check first, or keep the ones you want.",
       "after": "They go to the Trash, so you can put them back until you empty it."
+    },
+    {
+      "id": "airecordings", "view": "sessions", "name": "Browser recordings by AI (Antigravity)", "level": "caution", "age": "14d", "kind": "subfolders",
+      "paths": ["~/.gemini/antigravity*/browser_recordings"],
+      "short": "You can't replay those browser sessions",
+      "plain": "Pictures Antigravity took of its own browser while it worked.",
+      "keep": "Doesn't come back. It goes to the Trash, so you can still put it back.",
+      "what": "When Antigravity's AI uses a browser, it saves a picture of every step so you can replay what it did.",
+      "deletes": "Whole sessions where nothing has changed within the age you set, and newer ones you tick yourself.",
+      "safe": "Usually. Your chats and your code are kept elsewhere.",
+      "after": "Those browser sessions can't be replayed once you empty the Trash."
+    },
+    {
+      "id": "frames", "name": "Video render leftovers", "level": "caution", "kind": "frames", "age": "0",
+      "short": "The finished videos stay",
+      "plain": "The numbered pictures a video was put together from, left in your project folders.",
+      "keep": "The videos stay. Keep these if you still want to re-cut without rendering again.",
+      "what": "Programs that make videos (Remotion, Blender, ffmpeg, AI tools) often save every frame as a picture first, then join them. The pictures stay behind and can be far bigger than the video.",
+      "deletes": "Only runs of 100 or more numbered pictures of one size, with no gaps and no camera data, where a video was made after them nearby. Runs without one go only if you tick them. Every other file in the folder stays.",
+      "safe": "Check first: open the folder and play the video. Photos are never offered. Frames with no finished video are held back: they go only if you tick them.",
+      "after": "They go to the Trash. After you empty it, you'd have to render again to get them back."
     },
     {
       "id": "downloads", "name": "Old installers & archives in Downloads", "level": "caution", "age": "30d",

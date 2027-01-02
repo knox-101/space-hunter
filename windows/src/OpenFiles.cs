@@ -44,7 +44,7 @@ namespace SpaceHunter
                     if (r != 234 || need == 0) return "";
                     var info = new RM_PROCESS_INFO[need + 4]; have = (uint)info.Length;
                     if (RmGetList(session, out need, ref have, info, ref why) != 0) return "";
-                    var names = info.Take((int)have).Select(p => (p.strAppName ?? "").Trim()).Where(n => n.Length > 0 && n.Length < 40).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                    var names = info.Take((int)have).Select(p => { var n = (p.strAppName ?? "").Trim(); return n.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? n.Substring(0, n.Length - 4) : n; }).Where(n => n.Length > 0 && n.Length < 40).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
                     return names.Count == 0 ? "" : names.Count == 1 ? names[0] : names.Count == 2 ? names[0] + " and " + names[1] : names[0] + " and other apps";
                 }
                 finally { RmEndSession(session); }

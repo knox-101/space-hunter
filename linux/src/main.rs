@@ -5,7 +5,10 @@
 mod chats;
 mod disks;
 mod engine;
+mod frames;
+mod grew;
 mod inside;
+mod lastclean;
 mod selftest;
 mod trashlist;
 mod storage;
@@ -90,6 +93,7 @@ window, .chassis { background: $CHASSIS; }
 .beside-muted { color: #A8A49C; font-weight: 600; font-size: 10.5pt; }
 button.beside-btn { background: none; background-image: none; border: none; box-shadow: none; padding: 0; min-height: 0; }
 .beside-link { border-bottom: 1px solid #E9E6DF; }
+.beside-link-muted { border-bottom: 1px solid #A8A49C; }
 .legend { color: #A8A49C; font-weight: 600; font-size: 10.5pt; }
 button.key { background: $KFACE; background-image: none; color: $INK; border: none; border-radius: 4px;
              box-shadow: 0 2px 0 $KSHADOW; font-weight: 600; font-size: 9.75pt; padding: 8px 14px; min-height: 0; }
@@ -126,6 +130,7 @@ button.row-btn.open { background: $SELECTED; }
 .file-dim { color: $SOFT; font-size: 10pt; }
 .trash-row { padding: 7px 0; }
 .row-size { color: $INK; font-weight: 600; font-size: 11pt; }
+.row-held { color: $INK; font-weight: 600; font-size: 10pt; }
 .chevron { color: $SOFT; font-size: 16pt; }
 .chevron-open { color: $INK; font-size: 16pt; font-weight: 700; }
 .group-note { color: $SOFT; font-size: 9pt; }
@@ -144,6 +149,7 @@ checkbutton check:checked:disabled, checkbutton check:indeterminate:disabled { b
 .sum-val { color: $INK; font-size: 9.75pt; }
 .age-value { color: $INK; font-weight: 600; font-size: 13pt; }
 .confirm-title { color: $INK; font-weight: 700; font-size: 17pt; margin-bottom: 4px; }
+.confirm-split { color: $MUTED; font-weight: 600; font-size: 10.5pt; margin-bottom: 4px; }
 .confirm-head { color: $MUTED; font-weight: 700; font-size: 9.5pt; }
 .confirm-how { color: $MUTED; font-weight: 600; font-size: 10pt; }
 .hero-mid { color: #FF5B1F; font-family: "Big Shoulders Display", "Big Shoulders Display Black"; font-weight: 900; font-size: 40pt; }
@@ -407,6 +413,8 @@ fn main() -> glib::ExitCode {
     }
     // test hook: close by itself after N seconds (for screenshots on the build machine)
     let quit_after: Option<u32> = args.iter().position(|a| a == "--quit-after").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok());
+    // with it, for screenshots of made-up old files: a file is as old as its own date says
+    if quit_after.is_some() && args.iter().any(|a| a == "--by-changed") { engine::BY_CHANGED_ONLY.store(true, std::sync::atomic::Ordering::Relaxed); }
 
     load_fonts();
     wait_for_old_copy();
@@ -425,6 +433,9 @@ fn main() -> glib::ExitCode {
         drill: args.iter().position(|a| a == "--drill").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(0),
         protect: args.iter().any(|a| a == "--protect"),
         guide: args.iter().position(|a| a == "--guide").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()),
+        wide: args.iter().any(|a| a == "--wide"),
+        tick: args.iter().position(|a| a == "--tick").and_then(|i| args.get(i + 1)).cloned(),
+        trash: args.iter().any(|a| a == "--trash"),
         quiet: quit_after.is_some(),
     };
     app.connect_activate(move |app| {

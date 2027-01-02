@@ -239,7 +239,22 @@ jobs:
             truncate -s "${mb}M" "$d/$id.jsonl"; head -c "$((mb * 3000000))" /dev/zero > "$d/$id/subagents/agent-1.jsonl"
           done
           find "$HOME/.claude" -type f -exec touch -d '60 days ago' {} +
-          shot chats --open transcripts
+          shot chats --open transcripts --by-changed
+          # a recent chat, render leftovers with and without their video
+          d="$HOME/.claude/projects/-home-sam-Shop"; mkdir -p "$d"; r="$d/$(cat /proc/sys/kernel/random/uuid).jsonl"
+          printf '{"type":"user","cwd":"/home/sam/Shop","message":{"content":"New product page"}}\n' > "$r"; head -c 5000000 /dev/zero | tr '\0' ' ' >> "$r"; touch -d '3 days ago' "$r"
+          shot recent --open transcripts --by-changed --wide
+          for p in film draft; do
+            mkdir -p "$HOME/$p/renders/main"; python3 -c "import sys,os; sys.stdout.buffer.write(bytes.fromhex('89504e470d0a1a0a0000000d494844520000078000000438080600000000')+os.urandom(200000))" > "$HOME/$p/f.png"
+            for i in $(seq 1000 1119); do cp "$HOME/$p/f.png" "$HOME/$p/renders/main/frame_$i.png"; done
+          done
+          find "$HOME/film" "$HOME/draft" -type f -exec touch -d '5 days ago' {} +
+          head -c 900000 /dev/urandom > "$HOME/film/renders/final.mp4"
+          shot frames --open frames --by-changed
+          shot split --tick frames,transcripts --confirm --by-changed
+          mkdir -p "$HOME/sh-bin"; head -c 9000000 /dev/urandom > "$HOME/sh-bin/a.bin"; touch -d '5 days ago' "$HOME/sh-bin/a.bin"
+          shot putback --test-progress "$HOME/sh-bin" --trash
+          shot trash --open trash
           shot cleaning --test-progress "$HOME/sh-shot"
           shot guide --guide 1
           shot storage --storage "$HOME"

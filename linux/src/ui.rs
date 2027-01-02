@@ -4,6 +4,7 @@
 // the confirm window and the cleaning window. Same layout and wording as the Windows and Mac apps.
 
 use crate::engine::{self, fmt, Cat, Counter, Kind, Level};
+use crate::lastclean;
 use gtk::glib;
 use gtk::prelude::*;
 use std::cell::{Cell, RefCell};
@@ -31,6 +32,9 @@ pub struct Opts {
     pub drill: usize,                  // test hook: open the biggest folder this many levels down
     pub protect: bool,                 // test hook: open Protected folders
     pub guide: Option<usize>,          // test hook: open the first-run guide at this step once measured
+    pub wide: bool,                    // test hook: the item panel opens wide
+    pub tick: Option<String>,          // test hook: these items (a,b) start ticked
+    pub trash: bool,                   // test hook, with progress_dir: to the Trash instead
     pub quiet: bool,                   // a test run (--quit-after): the guide never starts by itself
 }
 
@@ -51,6 +55,8 @@ pub struct Ui {
     beside1: gtk::Label,
     spin: gtk::DrawingArea,                   // a small turning ring on the second line while the items are measured
     beside2: gtk::Label,
+    beside2_btn: gtk::Button,                 // opens the section with the most that isn't ticked
+    held_lbl: gtk::Label,                     // how much is held back
     bar: gtk::DrawingArea,                    // the disks, a line each
     parts: top::Parts,
     shown: top::Shown,
@@ -81,6 +87,9 @@ pub struct Ui {
     panel_rev: gtk::Revealer,
     panel: gtk::Box,
     psw: gtk::ScrolledWindow,                 // the item panel's scroller
+    grip: gtk::DrawingArea,                   // its left edge: drag it to make the panel wider
+    panel_w: Cell<i32>,                       // how wide it is now
+    panel_want: Cell<i32>,                    // and how wide you made it
     panel_for: RefCell<Option<String>>,       // which item the panel was last filled for (the same one keeps its place)
     scroll_gen: Cell<u64>,                    // the newest "stay where you were"; older ones stop
     status: gtk::Label,
@@ -211,10 +220,11 @@ fn home_short(p: &std::path::Path) -> String {
     match p.strip_prefix(&h) { Ok(r) => format!("~/{}", r.display()), Err(_) => p.display().to_string() }
 }
 
-fn is_empty(c: &Cat) -> bool { c.refused().is_none() && c.scanned && c.bytes == 0 && c.files == 0 && c.picks.is_empty() }
+fn is_empty(c: &Cat) -> bool { c.refused().is_none() && c.scanned && c.bytes == 0 && c.files == 0 && c.picks.is_empty() && c.held_back() == 0 }
 
-// Tick all never empties the Trash along the way: that's a tick of its own (unless the Trash is all there is).
-fn tick_all_skips(cats: &[Cat], lvl: Level, c: &Cat) -> bool { c.kind == Kind::Trash && cats.iter().any(|x| x.level == lvl && x.kind != Kind::Trash && x.refused().is_none() && (x.bytes > 0 || x.files > 0)) }
+// Tick all never empties the Trash along the way: that's a tick of its own (unless the Trash is all there is). What's held
+// back is chosen inside its item.
+fn tick_all_skips(cats: &[Cat], lvl: Level, c: &Cat) -> bool { c.only_held() || c.kind == Kind::Trash && cats.iter().any(|x| x.level == lvl && x.kind != Kind::Trash && x.refused().is_none() && (x.bytes > 0 || x.files > 0)) }
 
 // four blocks of different sizes: a tiny picture of the Storage map, for its key
 fn map_icon() -> gtk::DrawingArea {
@@ -476,7 +486,11 @@ pub fn build(app: &gtk::Application, opts: Opts) -> Rc<Ui> {
     beside_btn.add_css_class("beside-btn"); beside_btn.set_child(Some(&beside1)); beside_btn.set_halign(gtk::Align::Start);
     let beside2 = label("", "beside-muted");
     let line2 = gtk::Box::new(gtk::Orientation::Horizontal, 5);
-    line2.append(&spin); line2.append(&beside2);
+    let beside2_btn = gtk::Button::new();
+    beside2_btn.add_css_class("beside-btn"); beside2_btn.set_child(Some(&beside2));
+    let held_lbl = label("", "beside-muted");
+    held_lbl.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    line2.append(&spin); line2.append(&beside2_btn); line2.append(&held_lbl);
     beside.append(&beside_btn); beside.append(&line2);
     num.append(&beside);
     left.append(&num);
@@ -610,8 +624,20 @@ pub fn build(app: &gtk::Application, opts: Opts) -> Rc<Ui> {
     panel.set_margin_start(26); panel.set_margin_end(22); panel.set_margin_top(20); panel.set_margin_bottom(20);
     let psw = gtk::ScrolledWindow::builder().child(&panel).hscrollbar_policy(gtk::PolicyType::Never).build();
     psw.add_css_class("panel");
-    psw.set_size_request(440, -1);
-    let panel_rev = gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideLeft).transition_duration(260).child(&psw).build();
+    psw.set_size_request(NARROW, -1);
+    // its left edge can be dragged, and a double-click there does what the key beside Close does
+    let grip = gtk::DrawingArea::new();
+    grip.set_content_width(9); grip.set_halign(gtk::Align::Start); grip.set_cursor_from_name(Some("col-resize"));
+    grip.set_draw_func(|_, cr, w, h| {
+        crate::theme::rgb(cr, crate::theme::pal().soft);
+        cr.set_line_width(1.0);
+        let (x, y) = ((w as f64 / 2.0).floor() + 0.5, h as f64 / 2.0);
+        for d in [-1.5, 1.5] { cr.move_to(x + d, y - 10.0); cr.line_to(x + d, y + 10.0); }
+        let _ = cr.stroke();
+    });
+    let pane = gtk::Overlay::new();
+    pane.set_child(Some(&psw)); pane.add_overlay(&grip);
+    let panel_rev = gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideLeft).transition_duration(260).child(&pane).build();
     body.append(&panel_rev);
     root.append(&body);
 
@@ -633,11 +659,11 @@ pub fn build(app: &gtk::Application, opts: Opts) -> Rc<Ui> {
     let glyph_peers: Vec<gtk::Widget> = vec![space_lbl.clone().upcast(), bar.clone().upcast(), legend_low.clone().upcast()];
     let ui = Rc::new(Ui {
         st: RefCell::new(St { cats: Vec::new(), tier: Level::Safe, open: None, pending: 0, cleaning: false, first_scan_done: false }),
-        win, hero, unit, beside1, spin, beside2, bar, shown: Default::default(),
+        win, hero, unit, beside1, spin, beside2, beside2_btn: beside2_btn.clone(), held_lbl, bar, shown: Default::default(),
         parts: top::Parts { freed_top, freed_low, legend_top, legend_low, held, heading: space_lbl.clone(), beside: beside_btn.clone() }, clean, sheen, sheen_p, map_key: map.clone(), protect_key: protect.clone(), reset_key: reset.clone(), top_keys, display, overlay, rail, rail_box_hover: Cell::new(-1),
         rail_hover: Cell::new(-1), rail_boxes: Cell::new([(0.0, 0.0, 0.0, 0.0); 3]), mark: Cell::new(0.0), sliding: Cell::new(false), slide_gen: Cell::new(0),
         title, explain, cta, list_sw: sw.clone(), guide: RefCell::new(None), guide_pending: Cell::new(false), rows, panel_rev, panel,
-        psw: psw.clone(), panel_for: RefCell::new(None), scroll_gen: Cell::new(0), status,
+        psw: psw.clone(), grip: grip.clone(), panel_w: Cell::new(NARROW), panel_want: Cell::new(if opts.wide { 900 } else { read_width() }), panel_for: RefCell::new(None), scroll_gen: Cell::new(0), status,
         prog_win: RefCell::new(None), opts,
         bottom, update_on: Cell::new(false), ask_card: RefCell::new(None), ask_shown: Cell::new(false), guide_seen_at_start: guide_seen(),
         scan_gen: RefCell::new(Default::default()), lists: Default::default(), described: RefCell::new(Default::default()),
@@ -658,6 +684,33 @@ pub fn build(app: &gtk::Application, opts: Opts) -> Rc<Ui> {
         ui.bar.set_draw_func(move |da, cr, w, _| top::draw(&u, da, cr, w as f64));
         let u = ui.clone();
         beside_btn.connect_clicked(move |_| reveal_risk(&u));
+        let u = ui.clone();
+        beside2_btn.connect_clicked(move |_| { let l = most_unticked(&u.st.borrow().cats); show_section(&u, l); });
+    }
+    {   // the panel's edge: where the pointer is in the window decides, since the edge moves along with it
+        let from: Rc<Cell<Option<(f64, i32)>>> = Rc::new(Cell::new(None));
+        let drag = gtk::GestureDrag::new();
+        let (u, f) = (ui.clone(), from.clone());
+        drag.connect_drag_begin(move |_, x, _| f.set(u.grip.translate_coordinates(&u.win, x, 0.0).map(|p| (p.0, u.panel_w.get()))));
+        let (u, f) = (ui.clone(), from.clone());
+        drag.connect_drag_update(move |g, dx, _| {
+            let (x0, w0) = match f.get() { Some(v) => v, None => return };
+            let x = g.start_point().map(|p| p.0).unwrap_or(0.0) + dx;
+            if let Some(p) = u.grip.translate_coordinates(&u.win, x, 0.0) { u.panel_want.set(w0 + (x0 - p.0) as i32); set_panel(&u); }
+        });
+        let u = ui.clone();
+        drag.connect_drag_end(move |_, _, _| {
+            if from.take().map(|f| f.1 == u.panel_w.get()).unwrap_or(true) { return; }   // a click, not a drag
+            u.panel_want.set(u.panel_w.get());
+            save_width(&u);
+            let u2 = u.clone();
+            glib::idle_add_local_once(move || fill_panel(&u2));
+        });
+        ui.grip.add_controller(drag);
+        let twice = gtk::GestureClick::new();
+        let u = ui.clone();
+        twice.connect_pressed(move |_, n, _, _| if n == 2 { let u2 = u.clone(); glib::idle_add_local_once(move || toggle_width(&u2)); });
+        ui.grip.add_controller(twice);
     }
     {   // the explain line
         let u = ui.clone();
@@ -743,6 +796,7 @@ pub fn build(app: &gtk::Application, opts: Opts) -> Rc<Ui> {
                 }
                 engine::settings::save(&st.cats);
             }
+            crate::frames::forget();
             u.status.set_text("Back to recommended: only Quick clean ticked, the usual ages. Protected folders stay protected.");
             scan(&u, None);
         });
@@ -763,6 +817,7 @@ pub fn build(app: &gtk::Application, opts: Opts) -> Rc<Ui> {
     {
         let mut cats = engine::build();
         engine::settings::load(&mut cats);
+        if let Some(t) = &ui.opts.tick { for c in cats.iter_mut() { if t.split(',').any(|x| x == c.id) { c.checked = true; } } }
         ui.st.borrow_mut().cats = cats;
     }
     refresh(&ui);
@@ -782,7 +837,7 @@ pub fn build(app: &gtk::Application, opts: Opts) -> Rc<Ui> {
     if ui.opts.protect { let u2 = ui.clone(); crate::storage::open_protect(&ui.win, Rc::new(move || reload(&u2))); }
     if let Some(dir) = ui.opts.progress_dir.clone() {
         let c = test_cat(PathBuf::from(dir));
-        start_clean(&ui, vec![c], false);   // deleted, as the screenshot has always shown
+        start_clean(&ui, vec![c], ui.opts.trash);   // deleted, as the screenshot has always shown, unless asked
     } else {
         scan(&ui, None);
     }
@@ -808,6 +863,7 @@ fn rebuilt(old: &[Cat]) -> Vec<Cat> {
 
 // Build the list again (after the cleanup list or protected folders changed) and measure it.
 fn reload(u: &Rc<Ui>) {
+    crate::frames::forget();   // a folder may be protected now, or not any more
     {
         let mut st = u.st.borrow_mut();
         st.cats = rebuilt(&st.cats);
@@ -952,6 +1008,26 @@ fn test_cat(dir: PathBuf) -> Cat {
     }
 }
 
+// As wide as you made it, and the list always keeps room for its rows.
+const NARROW: i32 = 440;
+fn width_file() -> PathBuf { engine::config_dir().join("panel-width.txt") }
+fn read_width() -> i32 { std::fs::read_to_string(width_file()).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(NARROW) }
+fn save_width(u: &Ui) { let _ = std::fs::create_dir_all(engine::config_dir()); let _ = std::fs::write(width_file(), u.panel_want.get().to_string()); }
+fn widest(u: &Ui) -> i32 { (u.win.width() - 580 - 36).max(NARROW) }
+fn is_wide(u: &Ui) -> bool { u.panel_w.get() > NARROW + 20 }
+fn set_panel(u: &Ui) {
+    let w = u.panel_want.get().clamp(NARROW, widest(u));
+    u.panel_w.set(w);
+    u.psw.set_size_request(w, -1);
+    u.grip.set_visible(widest(u) > NARROW + 20);
+}
+fn toggle_width(u: &Rc<Ui>) {
+    u.panel_want.set(if is_wide(u) { NARROW } else { widest(u).min(900) });
+    save_width(u);
+    set_panel(u);
+    fill_panel(u);
+}
+
 fn set_all(u: &Rc<Ui>, on: bool) {
     {
         let mut st = u.st.borrow_mut();
@@ -988,6 +1064,11 @@ fn refresh_top(u: &Rc<Ui>) {
     let names_one = st.pending == 0 && !only_safe;   // a click opens the item it names
     u.parts.beside.set_can_target(names_one); u.parts.beside.set_focusable(names_one);
     if names_one { u.beside1.add_css_class("beside-link"); } else { u.beside1.remove_css_class("beside-link"); }
+    let more = st.pending == 0 && not_ticked > 0;   // a click opens the section with the most of it
+    u.beside2_btn.set_can_target(more); u.beside2_btn.set_focusable(more);
+    if more { u.beside2.add_css_class("beside-link-muted"); } else { u.beside2.remove_css_class("beside-link-muted"); }
+    let held: u64 = st.cats.iter().map(|c| c.held_now()).sum();
+    u.held_lbl.set_text(&if st.pending == 0 && held > 0 { format!("{}{} held back", if more { " \u{00B7}  " } else { "" }, fmt(held)) } else { String::new() });
     u.beside2.set_text(&if st.pending > 0 { format!("{} of {} items", st.cats.iter().filter(|c| c.scanned).count(), st.cats.len()) }
                         else if not_ticked > 0 { format!("+ {} more you can check yourself", fmt(not_ticked)) } else { String::new() });
     top::refresh(u, &st.cats, st.pending > 0, freed.0);
@@ -1002,6 +1083,12 @@ fn refresh_top(u: &Rc<Ui>) {
     u.title.set_text(&engine::tier_name(st.tier).to_uppercase());
     fit_explain(u);
     u.cta.set_text(engine::tier_cta(st.tier));
+}
+
+// where most of what isn't ticked is
+fn most_unticked(cats: &[Cat]) -> Level {
+    let of = |l: Level| cats.iter().filter(|c| c.level == l && !c.included() && c.kind != Kind::Trash).map(|c| c.bytes).sum::<u64>();
+    if of(Level::Caution) > of(Level::Review) { Level::Caution } else { Level::Review }
 }
 
 // Open the item the display names: its section, its row and its panel.
@@ -1094,7 +1181,9 @@ fn draw_rail(u: &Ui, da: &gtk::DrawingArea, cr: &gtk::cairo::Context, w: f64, h:
             bx += 14.0 + 6.0;
         }
         // how much of it is ticked, in space
-        let words = if n_items == 0 { "nothing to clean".to_string() }
+        let held: u64 = items.iter().map(|c| c.held_now()).sum();
+        let words = if n_items == 0 && held > 0 { format!("{} held back", fmt(held)) }
+                    else if n_items == 0 { "nothing to clean".to_string() }
                     else if n_ticked == 0 { "none ticked".to_string() }
                     else if ticked < (1u64 << 20) { format!("{} of {} items ticked", n_ticked, n_items) }
                     else if n_ticked == n_items && ticked >= total { format!("all {} ticked", fmt(total)) }
@@ -1153,8 +1242,12 @@ fn rail_click(u: &Rc<Ui>, x: f64, y: f64) {
     }
     let w = u.rail.width() as f64;
     if w <= 0.0 { return; }
-    let i = ((x.max(0.0) / (w / 3.0)) as usize).min(2);
-    if u.st.borrow().tier == ORDER[i] { return; }
+    show_section(u, ORDER[((x.max(0.0) / (w / 3.0)) as usize).min(2)]);
+}
+
+fn show_section(u: &Rc<Ui>, lvl: Level) {
+    let i = ORDER.iter().position(|l| *l == lvl).unwrap_or(0);
+    if u.st.borrow().tier == lvl { return; }
     slide_to(u, i);
     {
         let mut st = u.st.borrow_mut();
@@ -1211,7 +1304,7 @@ fn rebuild_rows(u: &Rc<Ui>) {
     clear(&u.rows);
     let st = u.st.borrow();
     let mut full: Vec<&Cat> = st.cats.iter().filter(|c| c.level == st.tier && !is_empty(c)).collect();
-    full.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    full.sort_by(|a, b| (b.bytes + b.held_back()).cmp(&(a.bytes + a.held_back())));
     let empty: Vec<&Cat> = st.cats.iter().filter(|c| c.level == st.tier && is_empty(c)).collect();
     for c in full { u.rows.append(&row(u, c, false, st.open.as_deref() == Some(&c.id))); }
     if !empty.is_empty() {
@@ -1234,6 +1327,13 @@ fn pick_chip(c: &Cat) -> String {
     format!("{}  \u{00B7}  {}", files, size)
 }
 
+// The rest of a big temporary folder is usually AI tools' working files, and those have a row of their own.
+fn elsewhere(u: &Ui, c: &Cat) -> String {
+    if c.id != "temp" { return String::new(); }
+    let b = u.st.borrow().cats.iter().find(|x| x.id == "aitemp").map(|a| a.bytes + a.held_back()).unwrap_or(0);
+    if b < 100 << 20 { String::new() } else { format!("Another {} here is AI tools\u{2019} working files: see Deep clean", fmt(b)) }
+}
+
 // One item: a tick box, its name and what happens, its size; the rest of the row opens its panel.
 fn row(u: &Rc<Ui>, c: &Cat, empty: bool, open: bool) -> gtk::Box {
     let h = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -1241,7 +1341,8 @@ fn row(u: &Rc<Ui>, c: &Cat, empty: bool, open: bool) -> gtk::Box {
     if open { h.add_css_class("row-open"); }   // its panel is the one showing: filled, ink chevron (no edge bar: the checkbox sits on the row edge here)
     let chk = gtk::CheckButton::new();
     // nothing to clean: an empty grey box, as on Windows and Mac; files picked by hand: ticked, like the whole item
-    chk.set_active((c.checked || c.partial()) && !empty);
+    let only_held = c.only_held() && !c.partial();   // nothing old in it: what goes is chosen inside
+    chk.set_active((c.checked && !only_held || c.partial()) && !empty);
     chk.set_inconsistent(c.partial() && !empty);   // a dash: only part of it
     chk.set_sensitive(!empty && c.refused().is_none());
     chk.set_valign(if open { gtk::Align::Start } else { gtk::Align::Center });
@@ -1250,6 +1351,7 @@ fn row(u: &Rc<Ui>, c: &Cat, empty: bool, open: bool) -> gtk::Box {
     let uu = u.clone();
     // picked -> none (the picks go), none -> all, all -> none
     chk.connect_toggled(move |b| {
+        if only_held { let (u3, id) = (uu.clone(), id.clone()); glib::idle_add_local_once(move || open_panel(&u3, &id)); return; }
         let was_partial = {
             let mut st = uu.st.borrow_mut();
             let mut was = false;
@@ -1316,7 +1418,15 @@ fn row(u: &Rc<Ui>, c: &Cat, empty: bool, open: bool) -> gtk::Box {
                 None => {
                     let with = if c.plus() { format!("  \u{00B7}  with {} of yours", c.pick_bytes.map(fmt).unwrap_or_else(|| "\u{2026}".to_string())) } else { String::new() };
                     let stays = c.stay_line();
-                    format!("{}{}{}{}", c.short, with, if stays.is_empty() { stays } else { format!("  \u{00B7}  {}", stays) }, age)
+                    let other = elsewhere(u, c);
+                    if c.only_held() { c.held_line() }
+                    else if c.held_back() > 0 && !c.plus() {
+                        format!("{}  \u{00B7}  open to tick {}{}", if c.age_minutes > 0 { format!("Older than {}", engine::fmt_age(c.age_minutes)) } else { c.short.clone() },
+                            if c.age_minutes > 0 { "newer ones" } else { "the rest" }, if c.kept >= 1 << 20 { format!("  \u{00B7}  {} unticked by you", fmt(c.kept)) } else { String::new() })
+                    }
+                    else if !other.is_empty() && !c.plus() { other }
+                    else {
+                    format!("{}{}{}{}", c.short, with, if stays.is_empty() { stays } else { format!("  \u{00B7}  {}", stays) }, age) }
                 }
             };
             let s = label(&sub, "row-sub");
@@ -1329,14 +1439,16 @@ fn row(u: &Rc<Ui>, c: &Cat, empty: bool, open: bool) -> gtk::Box {
     let size_text = if !c.scanned { "\u{2026}".to_string() }
                     else if partial { c.pick_bytes.map(fmt).unwrap_or_else(|| "\u{2026}".to_string()) }
                     else if empty && c.stay() >= 1 << 20 { if c.yours == 0 { c.stay_line() } else { format!("{} may be yours", fmt(c.stay())) } }   // nothing to clean, but something stays
+                    else if only_held { fmt(c.held_back()) }
                     else { fmt(if c.checked { c.clean_bytes() } else { c.bytes }) };
     let size = label(&size_text, "row-size");
     size.set_xalign(1.0);
     sizes.append(&size);
     if !empty {
         let n = c.files + if c.picks_go() { c.pick_files } else { 0 };
-        let second = if partial { "ticked".to_string() } else { format!("{} file{}", n, if n == 1 { "" } else { "s" }) };
-        let f = label(&second, "row-sub");
+        let held = c.held_back() > 0 && !only_held && !partial && !c.picks_go();   // as loud as what can go now
+        let second = if partial { "ticked".to_string() } else if only_held { "held back".to_string() } else if held { format!("+ {} held back", fmt(c.held_back())) } else { format!("{} file{}", n, if n == 1 { "" } else { "s" }) };
+        let f = label(&second, if held { "row-held" } else { "row-sub" });
         f.set_xalign(1.0);
         sizes.append(&f);
     }
@@ -1372,6 +1484,7 @@ fn open_panel(u: &Rc<Ui>, id: &str) {
     *u.panel_for.borrow_mut() = None;
     u.more.set(false); u.age_open.set(false);   // each item opens with both folded away
     lists::fresh(u);
+    set_panel(u);
     fill_panel(u);
     u.panel_rev.set_reveal_child(true);
     rebuild_rows(u);
@@ -1408,7 +1521,7 @@ fn has_inside(c: &Cat) -> bool {
 fn set_item(u: &Rc<Ui>, id: &str, on: bool) {
     {
         let mut st = u.st.borrow_mut();
-        if let Some(c) = st.cats.iter_mut().find(|c| c.id == id) { c.checked = on; c.picks.clear(); c.pick_bytes = None; }
+        if let Some(c) = st.cats.iter_mut().find(|c| c.id == id) { c.checked = on; c.picks.retain(|q| on && crate::chats::is_new(q)); c.pick_bytes = None; }   // recent chats have ticks of their own
         engine::settings::save(&st.cats);
     }
     u.described.borrow_mut().clear();
@@ -1488,6 +1601,24 @@ fn fill_panel_now(u: &Rc<Ui>) {
     close.set_tooltip_text(Some("Close (Esc)"));
     let uu = u.clone();
     close.connect_clicked(move |_| close_panel(&uu));
+    if widest(u) > NARROW + 20 {
+        let wide = is_wide(u);
+        let w = gtk::Button::new();
+        w.add_css_class("key"); w.add_css_class("small"); w.set_valign(gtk::Align::Center);
+        w.set_tooltip_text(Some(if wide { "Make this narrower" } else { "Make this wider" }));
+        let d = gtk::DrawingArea::new();
+        d.set_content_width(12); d.set_content_height(12); d.set_valign(gtk::Align::Center);
+        d.set_draw_func(move |_, cr, _, _| {
+            crate::theme::rgb(cr, crate::theme::pal().ink);
+            cr.set_line_width(1.6);
+            for x in [1.5, 6.5] { let (a, b) = if wide { (x, x + 4.0) } else { (x + 4.0, x) }; cr.move_to(a, 2.0); cr.line_to(b, 6.0); cr.line_to(a, 10.0); }
+            let _ = cr.stroke();
+        });
+        w.set_child(Some(&d));
+        let uu = u.clone();
+        w.connect_clicked(move |_| { let u3 = uu.clone(); glib::idle_add_local_once(move || toggle_width(&u3)); });
+        line.append(&w);
+    }
     line.append(&close);
     u.panel.append(&line);
     if let Some(why) = c.refused() {
@@ -1535,6 +1666,7 @@ fn fill_panel_now(u: &Rc<Ui>) {
     }
     if has_inside(&c) { if c.by_chat { lists::piles(u, &c); } else { lists::files(u, &c); } }
     else if c.kind == Kind::Trash { lists::trash(u, &c); }
+    else if c.kind == Kind::Frames { lists::frames_list(u, &c); }
     else if c.refused().is_none() && !u.more.get() {   // nothing to list: what it is, in short
         let grid = gtk::Grid::new();
         grid.set_column_spacing(14); grid.set_row_spacing(5); grid.set_margin_top(4);
@@ -1647,7 +1779,7 @@ fn scan(u: &Rc<Ui>, ids: Option<Vec<String>>) {
             let mut st = uu.st.borrow_mut();
             if newest {
                 if let Some(c) = st.cats.iter_mut().find(|c| c.id == id) {
-                    c.files = all.files; c.bytes = all.bytes; c.on = all.on; c.yours = all.yours; c.kept = all.kept; c.scanned = true;
+                    c.files = all.files; c.bytes = all.bytes; c.on = all.on; c.yours = all.yours; c.kept = all.kept; c.held = all.held; c.runs = all.runs; c.scanned = true;
                     match picked {
                         Some(p) => { c.pick_files = p.files; c.pick_bytes = Some(p.bytes); c.pick_on = p.on; }
                         None => { c.pick_files = 0; c.pick_bytes = None; c.pick_on = Default::default(); }
@@ -1686,7 +1818,7 @@ fn after_first_scan(u: &Rc<Ui>) {
     }
     if u.opts.confirm { confirm(u); }
     // the first-run guide: once, the first time a scan finishes (never during a clean or a test run)
-    let test_run = u.opts.quiet || u.opts.open.is_some() || u.opts.confirm || u.opts.progress_dir.is_some() || u.opts.storage.is_some() || u.opts.protect;
+    let test_run = u.opts.quiet || u.opts.open.is_some() || u.opts.confirm || u.opts.progress_dir.is_some() || u.opts.storage.is_some() || u.opts.protect || u.opts.tick.is_some();
     if let Some(n) = u.opts.guide {   // test hook: let the new rows be laid out first
         let uu = u.clone();
         glib::timeout_add_local_once(Duration::from_millis(300), move || start_guide(&uu, n));
@@ -1701,6 +1833,7 @@ fn after_first_scan(u: &Rc<Ui>) {
 // Shown every time Clean is pressed: what will go, grouped by risk, and how (Trash or permanently).
 fn confirm(u: &Rc<Ui>) {
     { let st = u.st.borrow(); if st.cleaning || st.pending > 0 { return; } }   // never while a changed item is being measured
+    if lastclean::BUSY.load(Ordering::Relaxed) { u.status.set_text("Still working on your last clean's files. Try again in a moment."); return; }
     // frozen copies; a partly picked item counts only what you picked
     let sel: Vec<Cat> = u.st.borrow().cats.iter()
         .filter(|c| c.refused().is_none() && (c.checked && (c.bytes > 0 || c.files > 0) || c.picks_go()))
@@ -1725,9 +1858,16 @@ fn confirm(u: &Rc<Ui>) {
     let v = gtk::Box::new(gtk::Orientation::Vertical, 4);
     v.add_css_class("chassis");
     v.set_margin_start(26); v.set_margin_end(26); v.set_margin_top(22); v.set_margin_bottom(22);
-    v.append(&label(&format!("Clean {}?", fmt(total)), "confirm-title"));
+    // two amounts when there are two: what's free right away, and what waits in the Trash. Never one total for both.
+    let title = label("", "confirm-title");
+    let amounts = label("", "confirm-split");
+    v.append(&title); v.append(&amounts);
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let lsw = gtk::ScrolledWindow::builder().child(&list).hscrollbar_policy(gtk::PolicyType::Never).propagate_natural_height(true).max_content_height(400).build();
+    v.append(&lsw);
     // what comes back, what doesn't, and what can't be undone
     let work = sel.iter().any(|c| c.work() && c.kind != Kind::Trash);
+    let to_bin: u64 = sel.iter().filter(|c| !c.admin && c.goes_to_trash(true, work)).map(|c| c.bytes).sum();   // what the Trash choice is about
     let part = |c: &Cat| if !c.work() { 0 } else if c.kind == Kind::Trash { 2 } else { 1 };
     let mut work_head: Option<gtk::Label> = None;
     for at in 0..3 {
@@ -1735,12 +1875,13 @@ fn confirm(u: &Rc<Ui>) {
         if items.is_empty() { continue; }
         items.sort_by(|a, b| b.bytes.cmp(&a.bytes));
         let h = label(match at { 0 => if work { "COMES BACK \u{00B7} DELETED" } else { "COMES BACK" }, 1 => "", _ => "CAN'T BE UNDONE \u{00B7} DELETED FOR GOOD" }, "confirm-head"); h.set_margin_top(10);
-        v.append(&h);
+        list.append(&h);
         if at == 1 { work_head = Some(h.clone()); }
-        for c in items.iter().take(4) { v.append(&confirm_row(&c.name, &fmt(c.bytes))); }
-        if items.len() > 4 {
-            let rest: u64 = items.iter().skip(4).map(|c| c.bytes).sum();
-            v.append(&confirm_row(&format!("+ {} more", items.len() - 4), &fmt(rest)));
+        let most = if at == 0 { 4 } else { items.len() };   // what won't come back is named in full
+        for c in items.iter().take(most) { list.append(&confirm_row(&c.name, &fmt(c.bytes))); }
+        if items.len() > most {
+            let rest: u64 = items.iter().skip(most).map(|c| c.bytes).sum();
+            list.append(&confirm_row(&format!("+ {} more", items.len() - most), &fmt(rest)));
         }
     }
     // tools' files come back, so they're deleted; anything that could be work starts on the Trash every time
@@ -1774,11 +1915,17 @@ fn confirm(u: &Rc<Ui>) {
             let trash = t.get();
             if trash { bin.add_css_class("on"); del.remove_css_class("on"); } else { del.add_css_class("on"); bin.remove_css_class("on"); }
             if let Some(h) = &work_head { h.set_text(if trash { "WON'T COME BACK \u{00B7} TO THE TRASH" } else { "WON'T COME BACK \u{00B7} DELETED FOR GOOD" }); }
-            hint.set_text(&if trash && work { "What won't come back goes to the Trash, so you can restore it. Its space is freed when you empty the Trash.".to_string() }
-                          else if trash { "Everything goes to the Trash, so you can restore it. That space comes back only when you empty the Trash.".to_string() }
-                          else { format!("{}Everything is deleted permanently and can't be restored. The space comes back straight away.",
+            hint.set_text(&if trash && work { "What won't come back goes to the Trash, and one click puts it all back afterwards.".to_string() }
+                          else if trash { "Everything goes to the Trash, and one click puts it all back afterwards.".to_string() }
+                          else { format!("{}Everything is deleted permanently and can't be restored.",
                                          if only_safe { "These are caches and leftovers that rebuild. " } else { "" }) });
-            ok.set_label(&if trash && work { format!("CLEAN {}", fmt(total)) } else if !trash { format!("PERMANENTLY DELETE {}", fmt(total)) } else { format!("MOVE {} TO TRASH", fmt(total)) });
+            let later = if trash { to_bin } else { 0 };
+            let now = total.saturating_sub(later);
+            title.set_text(&if now > 0 { format!("Free {} now?", fmt(now)) } else if later > 0 { format!("Move {} to the Trash?", fmt(later)) } else { "Clean these?".to_string() });
+            amounts.set_text(&if later == 0 { if now > 0 { "All of it is free right away".to_string() } else { "They take up next to nothing".to_string() } }
+                              else if now == 0 { "That space is free when you empty the Trash".to_string() } else { format!("+ {} more when you empty the Trash", fmt(later)) });
+            ok.set_label(&if !trash { if work || now > 0 { format!("PERMANENTLY DELETE {}", fmt(total)) } else { "CLEAN".to_string() } }
+                          else if later == 0 { format!("CLEAN {}", fmt(now)) } else if now == 0 { format!("MOVE {} TO TRASH", fmt(later)) } else { format!("FREE {}, TRASH {}", fmt(now), fmt(later)) });
         })
     };
     (*show)();
@@ -1810,7 +1957,70 @@ fn confirm_row(name: &str, size: &str) -> gtk::Box {
     r
 }
 
-enum Msg { Line(String), Result(String), Freed(String, u64, u64, bool), Totals(u64, u64, u64, u64), Current(String), Done(bool, Option<u64>) }
+// Put back what the last clean put in the Trash, or empty just that: off this thread, then everything is measured again.
+// then: gets the words to show, and how much left the Trash. False: something is running already.
+fn undo(u: &Rc<Ui>, back: bool, then: impl Fn(&Rc<Ui>, String, u64) + 'static) -> bool {
+    if u.st.borrow().cleaning || lastclean::BUSY.swap(true, Ordering::Relaxed) { return false; }
+    let (tx, rx) = mpsc::channel::<(String, u64)>();
+    std::thread::spawn(move || {
+        let held = || lastclean::still().1.iter().map(|e| e.size).sum::<u64>();
+        let had = held();
+        let say = if back { lastclean::put_back().say() } else { format!("Emptied from the Trash, {} freed. The rest of your Trash is as it was", fmt(lastclean::empty_these())) };
+        let left = held();
+        lastclean::BUSY.store(false, Ordering::Relaxed);
+        let _ = tx.send((say, had.saturating_sub(left)));
+    });
+    let uu = u.clone();
+    glib::timeout_add_local(Duration::from_millis(100), move || match rx.try_recv() {
+        Ok((say, moved)) => {
+            then(&uu, say, moved);
+            crate::frames::forget();
+            scan(&uu, None);
+            glib::ControlFlow::Break
+        }
+        Err(mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+        Err(_) => glib::ControlFlow::Break,
+    });
+    true
+}
+
+// Deleting for good is always asked, and the safe answer is the orange one.
+fn ask_only_these(parent: &gtk::Window, these: &[lastclean::Entry], yes: Rc<dyn Fn()>) {
+    if these.is_empty() { return; }
+    let mut big: Vec<&lastclean::Entry> = these.iter().collect();
+    big.sort_by(|a, b| b.size.cmp(&a.size));
+    let names: Vec<String> = big.iter().take(3).map(|e| e.to.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()).collect();
+    let more = if big.len() > 3 { format!(" and {} more", engine::thousands((big.len() - 3) as u64)) } else { String::new() };
+    let w = gtk::Window::builder().transient_for(parent).modal(true).title("Space Hunter").default_width(520).resizable(false).build();
+    let v = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    v.add_css_class("chassis");
+    v.set_margin_start(26); v.set_margin_end(26); v.set_margin_top(22); v.set_margin_bottom(22);
+    v.append(&label(&format!("Delete {} for good?", fmt(these.iter().map(|e| e.size).sum())), "confirm-title"));
+    for t in [format!("What your last clean put in the Trash: {}{}.", names.join(", "), more), "It can't be put back after this. Everything else in your Trash stays.".to_string()] {
+        let l = body_text(&t); l.set_max_width_chars(60); l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        v.append(&l);
+    }
+    let bottom = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    bottom.set_margin_top(12);
+    bottom.append(&hspacer());
+    let go = key("permanently delete", &[]);
+    let keep = key("keep it", &["primary"]);
+    bottom.append(&go); bottom.append(&keep);
+    v.append(&bottom);
+    w.set_child(Some(&crate::sheet(v.upcast_ref::<gtk::Widget>())));
+    let ww = w.clone();
+    keep.connect_clicked(move |_| ww.close());
+    let ww = w.clone();
+    go.connect_clicked(move |_| { ww.close(); (*yes)(); });
+    let kc = gtk::EventControllerKey::new();
+    let ww = w.clone();
+    kc.connect_key_pressed(move |_, k, _, _| if k == gtk::gdk::Key::Escape { ww.close(); glib::Propagation::Stop } else { glib::Propagation::Proceed });
+    w.add_controller(kc);
+    w.present();
+    keep.grab_focus();
+}
+
+enum Msg { Line(String), Result(String), Freed(String, u64, u64, bool), Totals(u64, u64, u64, u64), Current(String), Done(bool, Option<u64>, Vec<lastclean::Entry>) }
 
 // The finish of a clean, in ms from the moment it's done (as on Windows): the display grows over the log, the bar gives
 // way to the drive drawn as a ring, the freed wedge lifts out and crumbles, free space counts up, one pulse, the list.
@@ -1853,6 +2063,8 @@ struct Prog {
     done: bool,
     stopped: bool,
     ms: f64,                                // where the finish is (below 0: cleaning, or stopped)
+    undone: Option<String>,                 // put back, or emptied, since: how that went
+    moved: (u64, bool),                     // how much of it, and whether it went back
     details: bool,                          // "What was cleaned": the log back under a small display
     freed: Vec<(String, u64, u64, bool)>,   // per item: name, freed, to the Trash, cleaned by the password helper
     disk: String,                           // where the home folder is
@@ -1899,6 +2111,7 @@ fn draw_prog(da: &gtk::DrawingArea, cr: &gtk::cairo::Context, w: f64, h: f64, p:
     let text = if !p.done { p.label.clone() }
                else if p.stopped { "Stopped  \u{00B7}  nothing else will be cleaned".to_string() }
                else if !beat { "Finishing".to_string() }
+               else if let Some(t) = &p.undone { format!("Done  \u{00B7}  {}", t) }
                else if bin_only { "Done  \u{00B7}  moved to the Trash".to_string() }
                else { "Done  \u{00B7}  everything you ticked is cleaned".to_string() };
     // the top line sits 16 px from the display's top edge, on one baseline whether it says "DONE" or not; every left
@@ -1950,7 +2163,8 @@ fn draw_prog(da: &gtk::DrawingArea, cr: &gtk::cairo::Context, w: f64, h: f64, p:
         rgba(cr, DISPLAY_INK, 1.0);
         cr.move_to(w - pad - sw as f64, num_y + 12.0);
         pangocairo::functions::show_layout(cr, &sl);
-        let second = if trashed > 0 && !bin_only { format!("+ {} moved to the Trash", fmt(trashed)) }
+        let second = if p.undone.is_some() { String::new() }
+                     else if trashed > 0 && !bin_only { format!("+ {} waiting in the Trash", fmt(trashed)) }
                      else if bin_only && p.done { "Empty the Trash to get this space back".to_string() }
                      else { String::new() };
         if !second.is_empty() {
@@ -2104,7 +2318,7 @@ fn draw_prog(da: &gtk::DrawingArea, cr: &gtk::cairo::Context, w: f64, h: f64, p:
     let show = if items.len() > 5 { 4 } else { items.len() };
     rgba(cr, DISPLAY_INK, a);
     for it in items.iter().take(show) {
-        slip_row(cr, &mono, pad, rx, y, &it.0, &format!("{}{}", fmt(it.1 + it.2), if it.2 > 0 && it.1 == 0 { "  trash" } else { "" }));
+        slip_row(cr, &mono, pad, rx, y, &it.0, &format!("{}{}", fmt(it.1 + it.2), if it.2 == 0 || it.1 > 0 { "" } else if p.undone.is_none() { "  trash" } else if p.moved.1 { "  back" } else { "" }));
         y += lh;
     }
     rgba(cr, DISPLAY_MUTED, a);
@@ -2132,11 +2346,14 @@ fn draw_prog(da: &gtk::DrawingArea, cr: &gtk::cairo::Context, w: f64, h: f64, p:
     slip_row(cr, &mono_b, pad, rx, y, if bin_only { "MOVED TO THE TRASH" } else { "FREED" }, &fmt(total));
     y += lh;
     rgba(cr, DISPLAY_MUTED, a);
-    if trashed > 0 && !bin_only {
-        slip_row(cr, &mono, pad, rx, y, "+ moved to the Trash (empty it to get this back)", &fmt(trashed));
+    if p.undone.is_some() {
+        slip_row(cr, &mono, pad, rx, y, if p.moved.1 { "Put back where it was" } else { "Emptied from the Trash" }, &if p.moved.0 > 0 { fmt(p.moved.0) } else { String::new() });
+        y += lh;
+    } else if trashed > 0 && !bin_only {
+        slip_row(cr, &mono, pad, rx, y, "+ waiting in the Trash", &fmt(trashed));
         y += lh;
     }
-    if bin_only {
+    if bin_only && p.undone.is_none() {
         slip_row(cr, &mono, pad, rx, y, "Empty the Trash to get this space back", "");
         y += lh;
     }
@@ -2160,7 +2377,7 @@ fn start_clean(u: &Rc<Ui>, sel: Vec<Cat>, to_trash: bool) {
     let (free_before, disk_total) = crate::disk(&home_s);
     let p = Rc::new(RefCell::new(Prog {
         label: "Cleaning".to_string(), totals: (0, 0, 0, 0), frac: 0.0, shown: -1.0, done: false, stopped: false, ms: -1.0,
-        details: false, freed: Vec::new(), disk: top::name_of(u, &home), total: disk_total, free_before, free_after: None,
+        undone: None, moved: (0, false), details: false, freed: Vec::new(), disk: top::name_of(u, &home), total: disk_total, free_before, free_after: None,
         started: std::time::Instant::now(), secs: None, specks: Vec::new(),
     }));
     // the display lies over the top of the log; at the end it grows over all of it and the log fades away
@@ -2187,7 +2404,10 @@ fn start_clean(u: &Rc<Ui>, sel: Vec<Cat>, to_trash: bool) {
     what.add_css_class("link-btn"); what.add_css_class("flush"); what.set_valign(gtk::Align::Center); what.set_visible(false);
     let log_key = key("open log file", &[]);
     log_key.set_visible(false); log_key.set_margin_start(8);
-    keys.append(&what); keys.append(&log_key);
+    let back = gtk::Button::with_label("Put it back");
+    let only = gtk::Button::with_label("Empty only that from the Trash");
+    for b in [&back, &only] { b.add_css_class("link-btn"); b.add_css_class("flush"); b.set_valign(gtk::Align::Center); b.set_visible(false); b.set_margin_start(10); }
+    keys.append(&what); keys.append(&back); keys.append(&only); keys.append(&log_key);
     keys.append(&hspacer());
     let minimise = key("minimise", &[]);
     let stop = key("stop", &[]);
@@ -2278,9 +2498,42 @@ fn start_clean(u: &Rc<Ui>, sel: Vec<Cat>, to_trash: bool) {
             w2.set_title(Some("Space Hunter \u{00B7} done"));
         })
     };
+    // what this clean put in the Trash and is still there: one click puts it back, a quieter one empties only that
+    let binned: Rc<RefCell<Vec<lastclean::Entry>>> = Rc::new(RefCell::new(Vec::new()));
+    let show_links: Rc<dyn Fn()> = {
+        let (binned, back, only, p) = (binned.clone(), back.clone(), only.clone(), p.clone());
+        Rc::new(move || {
+            let b = binned.borrow();
+            let on = p.borrow().done && !b.is_empty();
+            if on { back.set_label(&format!("Put the {} back", fmt(b.iter().map(|e| e.size).sum()))); }
+            back.set_visible(on); only.set_visible(on);
+        })
+    };
+    let after: Rc<dyn Fn(bool)> = {
+        let (uu, binned, show_links, p, disp, home_s) = (u.clone(), binned.clone(), show_links.clone(), p.clone(), disp.clone(), home_s.clone());
+        Rc::new(move |goes_back: bool| {
+            let (p2, d2, h2) = (p.clone(), disp.clone(), home_s.clone());
+            let started = undo(&uu, goes_back, move |_, say, moved| {
+                let free = crate::disk(&h2);
+                { let mut pb = p2.borrow_mut(); pb.undone = Some(say); pb.moved = (moved, goes_back); if free.1 > 0 { pb.free_after = Some(free.0); } }
+                d2.queue_draw();
+            });
+            if !started { return; }
+            binned.borrow_mut().clear();
+            p.borrow_mut().undone = Some(if goes_back { "Putting it back\u{2026}" } else { "Emptying\u{2026}" }.to_string());
+            (*show_links)();
+            disp.queue_draw();
+        })
+    };
+    {
+        let a = after.clone();
+        back.connect_clicked(move |_| (*a)(true));
+        let (ww, binned) = (w.clone(), binned.clone());
+        only.connect_clicked(move |_| { let a = after.clone(); let these = binned.borrow().clone(); ask_only_these(&ww, &these, Rc::new(move || (*a)(false))); });
+    }
     // straight to the end of the finish (reduce motion, or a screen whose frame clock doesn't run)
     let finish_now: Rc<dyn Fn()> = {
-        let (p, grow, what, link_shown, set_done_key, disp) = (p.clone(), grow.clone(), what.clone(), link_shown.clone(), set_done_key.clone(), disp.clone());
+        let (p, grow, what, link_shown, set_done_key, disp, show_links) = (p.clone(), grow.clone(), what.clone(), link_shown.clone(), set_done_key.clone(), disp.clone(), show_links.clone());
         Rc::new(move || {
             let (ms, details) = { let pb = p.borrow(); (pb.ms, pb.details) };
             if ms >= FINISH_MS { return; }
@@ -2288,13 +2541,14 @@ fn start_clean(u: &Rc<Ui>, sel: Vec<Cat>, to_trash: bool) {
             if !details { (*grow)(1.0); }
             link_shown.set(true);
             what.set_visible(true);
+            (*show_links)();
             (*set_done_key)();
             disp.queue_draw();
         })
     };
     {   // every frame: while cleaning the bar glides toward the real share (time-based, so a late frame never jumps; it
         // goes straight down if the share ever drops); once done, the finish plays by the frame clock
-        let (p, grow, what, link_shown, set_done_key) = (p.clone(), grow.clone(), what.clone(), link_shown.clone(), set_done_key.clone());
+        let (p, grow, what, link_shown, set_done_key, show_links) = (p.clone(), grow.clone(), what.clone(), link_shown.clone(), set_done_key.clone(), show_links.clone());
         let last = Cell::new(None::<i64>);
         let fin_start = Cell::new(None::<i64>);
         let key_done = Cell::new(false);
@@ -2318,7 +2572,7 @@ fn start_clean(u: &Rc<Ui>, sel: Vec<Cat>, to_trash: bool) {
             let ms = ((ft - s) as f64 / 1000.0).min(FINISH_MS);
             p.borrow_mut().ms = ms;
             if !details { (*grow)(ease(ms / GROW_MS)); }
-            if ms >= LIST_AT && !link_shown.get() { link_shown.set(true); what.set_visible(true); }
+            if ms >= LIST_AT && !link_shown.get() { link_shown.set(true); what.set_visible(true); (*show_links)(); }
             if ms >= DONE_AT && !key_done.get() { key_done.set(true); (*set_done_key)(); }
             da.queue_draw();
             if ms >= FINISH_MS { glib::ControlFlow::Break } else { glib::ControlFlow::Continue }
@@ -2345,6 +2599,7 @@ fn start_clean(u: &Rc<Ui>, sel: Vec<Cat>, to_trash: bool) {
         let admin: Vec<&Cat> = sel.iter().filter(|c| c.admin).collect();
         let n = sel.len();
         let any_work = sel.iter().any(|c| c.work() && c.kind != Kind::Trash);
+        lastclean::begin();
         for (i, c) in user.iter().enumerate() {
             if c3.load(Ordering::Relaxed) { break; }
             let _ = tx.send(Msg::Current(format!("Cleaning  \u{00B7}  item {} of {}  \u{00B7}  {}", i + 1, n, c.name)));
@@ -2355,6 +2610,7 @@ fn start_clean(u: &Rc<Ui>, sel: Vec<Cat>, to_trash: bool) {
                 let _ = t2.send(Msg::Line(format!("{}  {}", head, home_short(p))));
             }));
             engine::process(c, true, c.goes_to_trash(to_trash, any_work), &mut cnt);   // Quick clean too; the engine keeps the Trash item and journal deleting
+            if cnt.trashed > 0 { lastclean::collect(); }
             bytes += cnt.bytes; trashed += cnt.trashed; files += cnt.files; skipped += cnt.skipped;
             let _ = tx.send(Msg::Totals(bytes, trashed, files, skipped));
             let _ = tx.send(Msg::Freed(c.name.clone(), cnt.bytes, cnt.trashed, false));
@@ -2378,7 +2634,8 @@ fn start_clean(u: &Rc<Ui>, sel: Vec<Cat>, to_trash: bool) {
         }
         engine::history::record(bytes, trashed);
         let (fa, ftotal) = crate::disk(&home_t);
-        let _ = tx.send(Msg::Done(c3.load(Ordering::Relaxed), if ftotal > 0 { Some(fa) } else { None }));
+        let ours = if lastclean::noted() { lastclean::still().1 } else { Vec::new() };
+        let _ = tx.send(Msg::Done(c3.load(Ordering::Relaxed), if ftotal > 0 { Some(fa) } else { None }, ours));
     });
 
     let buf = tv.buffer();
@@ -2402,7 +2659,7 @@ fn start_clean(u: &Rc<Ui>, sel: Vec<Cat>, to_trash: bool) {
                 }
                 Msg::Current(c) => p.borrow_mut().label = c,
                 Msg::Freed(n, b, t, admin) => p.borrow_mut().freed.push((n, b, t, admin)),
-                Msg::Done(stopped, after) => finished = Some((stopped, after)),
+                Msg::Done(stopped, after, ours) => { *binned.borrow_mut() = ours; finished = Some((stopped, after)); }
                 Msg::Result(r) => results.push(r),
             }
         }
@@ -2437,6 +2694,7 @@ fn start_clean(u: &Rc<Ui>, sel: Vec<Cat>, to_trash: bool) {
                 wt.set_title(Some("Space Hunter \u{00B7} stopped"));
                 stop.set_label("CLOSE"); stop.set_sensitive(true);
                 (*show_details)(true);
+                (*show_links)();
             } else if animations_on() {
                 stop.set_label("FINISHING"); stop.set_sensitive(false);   // the finish plays in the display's frame callback
                 let fin = finish_now.clone();   // and is certain to end, even if frames stop coming
@@ -2453,6 +2711,7 @@ fn start_clean(u: &Rc<Ui>, sel: Vec<Cat>, to_trash: bool) {
                     if !c.remembered() { c.checked = false; }   // Deep clean ticks are for one clean
                 }
             }
+            crate::frames::forget();
             uu.status.set_text("Cleaning finished. The list is being measured again.");
             if !test_run(&uu) { crate::stats::maybe_send(true); }   // the total now includes this clean (only if you said yes)
             scan(&uu, None);
@@ -2469,7 +2728,7 @@ fn start_clean(u: &Rc<Ui>, sel: Vec<Cat>, to_trash: bool) {
 const GUIDE: [(&str, &str); 8] = [
     ("This is what you can free", "The big number is what's ticked right now. Each bar is one of your disks: orange is ticked, hatched is what you could still free. Beside it, the space you have now and after cleaning."),
     ("Three sections, by how careful to be", "Quick clean is safe and ticked for you. Big caches come back when they're needed. Deep clean may include your work. The small box ticks or unticks a whole section."),
-    ("Each row is one thing to clean", "Tick a row to include it; the size is what it would free. Click the row itself to see what it is."),
+    ("Each row is one thing to clean", "Tick a row to include it. Click the row itself to see what it is. Deep clean goes to the Trash, so its space comes back when you empty the Trash. \u{201C}Held back\u{201D} means recent, or not surely finished with: open the row to tick it yourself."),
     ("What's in it, right beside it", "The row you open says what it is and whether you'd miss it. Here are its files: untick what should stay, or tick just a few to clean only those. Click a folder to look inside. The age at the top decides how old files must be."),
     ("See what fills your disk", "Storage map shows every folder by size, on any disk. Nothing there deletes anything; you can add a folder to your cleanup list."),
     ("Protect folders, or start over", "Protected folders are never cleaned, whatever is ticked; your own files already are. Back to recommended ticks only Quick clean again."),

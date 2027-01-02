@@ -3,12 +3,16 @@
 // AI chat files, sorted by what you'd lose, under the names you know the chats by. Read on this PC only; nothing is sent.
 
 use crate::engine::{self, custom, keep, moved, Cat};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
+
+pub const BUSY_MINUTES: u64 = 60;   // used this recently, a chat and its files are left alone whatever is ticked
 
 // A helper agent's log, an extra (undo points, saved results), or the chat itself.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -22,12 +26,22 @@ pub struct Row {
     pub main: Option<PathBuf>,   // the chat's own file, where its name is
     pub title: Option<String>,
     pub place: Option<String>,
-    pub old: u64,                // bytes old enough to go
+    pub old: u64,                // what a tick on this row frees
+    pub new: bool,               // newer than the age, so only a tick of its own takes it
+    pub busy: bool,              // used in the last hour, so it stays
     pub used: SystemTime,
 }
 
 // a whole pile, as a pick
 pub fn token(p: Pile) -> PathBuf { PathBuf::from(match p { Pile::Helpers => "group:Helpers", Pile::Extras => "group:Extras", Pile::Chats => "group:Chats" }) }
+// A pick starting with "new:" takes what is newer than the age; any other takes only what is older.
+pub fn as_new(p: &Path) -> PathBuf { let mut s = OsString::from("new:"); s.push(p); PathBuf::from(s) }
+pub fn token_of(p: Pile, fresh: bool) -> PathBuf { if fresh { as_new(&token(p)) } else { token(p) } }
+pub fn is_new(q: &Path) -> bool { q.as_os_str().as_bytes().starts_with(b"new:") }
+fn bare(q: &Path) -> PathBuf { if is_new(q) { PathBuf::from(OsString::from_vec(q.as_os_str().as_bytes()[4..].to_vec())) } else { q.to_path_buf() } }
+
+pub fn hour_ago() -> SystemTime { SystemTime::now() - Duration::from_secs(BUSY_MINUTES * 60) }
+fn written_since(m: &fs::Metadata, since: SystemTime) -> bool { m.modified().map(|t| t > since).unwrap_or(true) }
 
 fn is_codex(p: &Path) -> bool { p.to_string_lossy().contains("/.codex/") || moved::holds("CODEX", p) }
 
@@ -52,9 +66,9 @@ pub fn is_name_of_live_chat(p: &Path) -> bool {
 }
 
 // Is this file covered by what was picked: its whole pile, or the row it belongs to?
-pub fn picked(path: &Path, picks: &[PathBuf]) -> bool {
+pub fn picked(path: &Path, picks: &[PathBuf], fresh: bool) -> bool {
     let t = token(of(path));
-    picks.iter().any(|q| *q == t || q.is_absolute() && path.starts_with(q))
+    picks.iter().filter(|q| is_new(q) == fresh).map(|q| bare(q)).any(|q| q == t || q.is_absolute() && path.starts_with(&q))
 }
 
 fn is_helpers(p: &Path) -> bool { p.file_name().map(|n| n == "subagents").unwrap_or(false) }
@@ -68,11 +82,19 @@ pub fn pick_name(c: &Cat) -> String {
     if c.picks.contains(&token(Pile::Chats)) { n.push("old chats".into()); }
     let single = c.picks.iter().filter(|p| p.is_absolute() && !is_helpers(p)).count();
     if single > 0 { n.push(format!("{} picked chat{}", single, if single == 1 { "" } else { "s" })); }
+    let fresh: Vec<PathBuf> = c.picks.iter().filter(|q| is_new(q)).map(|q| bare(q)).collect();
+    if fresh.contains(&token(Pile::Chats)) { n.push("recent chats".into()); }
+    if fresh.contains(&token(Pile::Helpers)) { n.push("AI helpers' logs from recent chats".into()); }
+    if fresh.contains(&token(Pile::Extras)) { n.push("recent undo history and saved results".into()); }
+    let logs = fresh.iter().filter(|p| p.is_absolute() && is_helpers(p)).count();
+    if logs > 0 { n.push(format!("AI helpers' logs from {} recent chat{}", logs, if logs == 1 { "" } else { "s" })); }
+    let single = fresh.iter().filter(|p| p.is_absolute() && !is_helpers(p)).count();
+    if single > 0 { n.push(format!("{} picked recent chat{}", single, if single == 1 { "" } else { "s" })); }
     if n.is_empty() { c.name.clone() } else { format!("AI chats: {}", n.join(", ")) }
 }
 
 pub fn pick_short(c: &Cat) -> String {
-    if c.picks.iter().all(|p| *p == token(Pile::Helpers) || *p == token(Pile::Extras) || is_helpers(p)) { "Your chats stay".into() } else { c.short.clone() }
+    if c.picks.iter().map(|p| bare(p)).all(|p| p == token(Pile::Helpers) || p == token(Pile::Extras) || is_helpers(&p)) { "Your chats stay".into() } else { c.short.clone() }
 }
 
 // the chat ids in a Codex file's name, last first
@@ -88,10 +110,30 @@ fn ids(name: &str) -> Vec<String> {
     v
 }
 
-// Every row that has something old enough to go, biggest first, and how many chats were used too recently to be touched.
-pub fn read(c: &Cat, stop: &dyn Fn() -> bool) -> (Vec<Row>, usize) {
+// Which chat a file belongs to.
+pub fn id_of(root: &Path, path: &Path) -> String {
+    let rel: Vec<String> = path.strip_prefix(root).map(|r| r.iter().map(|x| x.to_string_lossy().to_string()).collect()).unwrap_or_default();
+    let last = match rel.last() { Some(l) => l.clone(), None => return String::new() };
+    if is_codex(path) { return ids(&last).first().cloned().unwrap_or(last); }
+    if root.ends_with("file-history") { return rel[0].clone(); }
+    let id = rel.get(1).unwrap_or(&rel[0]);
+    id.strip_suffix(".jsonl").unwrap_or(id).to_string()
+}
+
+// The chats with anything changed in the last hour: one that's working writes all the time.
+pub fn busy_ids(c: &Cat) -> HashSet<String> {
+    let mut busy = HashSet::new();
+    let since = hour_ago();
+    for root in c.usable_roots() { engine::walk(&root, &c.exclude, &[], &mut |p, m| if written_since(m, since) { busy.insert(id_of(&root, p)); }); }
+    busy
+}
+
+// Every row, biggest first: what is older than the age, and what is newer as rows of its own.
+pub fn read(c: &Cat, stop: &dyn Fn() -> bool) -> Vec<Row> {
+    let since = hour_ago();
+    let mut busy: HashSet<String> = HashSet::new();
     let cutoff = SystemTime::now() - Duration::from_secs(c.age_minutes as u64 * 60);
-    let mut rows: HashMap<(Pile, PathBuf), Row> = HashMap::new();
+    let mut rows: HashMap<(Pile, bool, PathBuf), Row> = HashMap::new();
     let mut mains: HashMap<String, (PathBuf, SystemTime)> = HashMap::new();
     let mut kept = keep::all();
     kept.extend(keep::builtin());
@@ -103,29 +145,145 @@ pub fn read(c: &Cat, stop: &dyn Fn() -> bool) -> (Vec<Row>, usize) {
             let rel: Vec<String> = match p.strip_prefix(&root) { Ok(r) => r.iter().map(|x| x.to_string_lossy().to_string()).collect(), Err(_) => return };
             if rel.is_empty() { return; }
             let pile = of(p);
-            let name = rel[rel.len() - 1].clone();
-            let (id, path) = if is_codex(p) { (ids(&name).first().cloned().unwrap_or(name), Some(p.to_path_buf())) }
-                else if root.ends_with("file-history") { (rel[0].clone(), None) }
-                else {
-                    let id = rel.get(1).unwrap_or(&rel[0]);
-                    let id = id.strip_suffix(".jsonl").unwrap_or(id).to_string();
-                    let path = match pile { Pile::Chats => Some(p.to_path_buf()), Pile::Helpers if rel.len() > 2 => Some(root.join(&rel[0]).join(&rel[1]).join("subagents")), _ => None };
-                    (id, path)
-                };
+            let id = id_of(&root, p);
+            let path = match pile { Pile::Chats => Some(p.to_path_buf()), Pile::Helpers if rel.len() > 2 => Some(root.join(&rel[0]).join(&rel[1]).join("subagents")), _ => None };
             let used = engine::age_time(m);
+            if written_since(m, since) { busy.insert(id.clone()); }
             if pile == Pile::Chats { mains.insert(id.clone(), (p.to_path_buf(), used)); }
             if keep::is_kept(p, &kept) || is_name_of_live_chat(p) || pile == Pile::Extras && custom::is_skipped(p, &skip) { return; }
-            let key = (pile, path.clone().unwrap_or_else(|| PathBuf::from(&id)));
-            let r = rows.entry(key).or_insert_with(|| Row { pile, id, path, main: None, title: None, place: None, old: 0, used: SystemTime::UNIX_EPOCH });
-            if used < cutoff { r.old += engine::size_of(m); }
+            let new = used >= cutoff;
+            let key = (pile, new, path.clone().unwrap_or_else(|| PathBuf::from(&id)));
+            let r = rows.entry(key).or_insert_with(|| Row { pile, id, path, main: None, title: None, place: None, old: 0, new, busy: false, used: SystemTime::UNIX_EPOCH });
+            r.old += engine::size_of(m);
             if used > r.used { r.used = used; }
         });
     }
-    let live = mains.values().filter(|m| m.1 >= cutoff).count();
     let mut v: Vec<Row> = rows.into_values().filter(|r| r.old > 0).collect();
-    for r in v.iter_mut() { if let Some((p, used)) = mains.get(&r.id) { r.main = Some(p.clone()); r.used = *used; } }
+    for r in v.iter_mut() { r.busy = busy.contains(&r.id); if let Some((p, used)) = mains.get(&r.id) { r.main = Some(p.clone()); r.used = *used; } }
     v.sort_by(|a, b| b.old.cmp(&a.old).then_with(|| a.id.cmp(&b.id)));
-    (v, live)
+    v
+}
+
+// ---- a chat's working folder (in /tmp, say), by the chat's own code in its name ----
+
+// A chat is read again only once it has changed. users: the one chat a numbered folder is named for; workers: every chat
+// that worked in it.
+#[derive(Default)]
+struct Work { at: Option<Instant>, mains: HashMap<String, PathBuf>, users: HashMap<String, PathBuf>, workers: HashMap<String, Vec<PathBuf>>, counted: bool, read: HashMap<PathBuf, (SystemTime, HashMap<String, u32>)> }
+static WORK: Mutex<Option<Work>> = Mutex::new(None);
+
+pub fn forget() { if let Ok(mut w) = WORK.lock() { *w = None; } }
+
+fn chat_homes() -> Vec<PathBuf> { let mut v = vec![engine::home().join(".claude")]; v.extend(moved::of("CLAUDE")); v }
+
+fn with_work<T>(numbers: bool, f: impl FnOnce(&Work) -> T) -> T {
+    let mut held = WORK.lock().unwrap_or_else(|e| e.into_inner());
+    let w = held.get_or_insert_with(Work::default);
+    if w.at.map(|t| t.elapsed() > Duration::from_secs(60)).unwrap_or(true) {
+        w.mains.clear();
+        for h in chat_homes() {
+            for d in engine::dirs(&h.join("projects")) {
+                for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+                    let p = e.path();
+                    if p.extension().map(|x| x == "jsonl").unwrap_or(false) { if let Some(s) = p.file_stem() { w.mains.insert(s.to_string_lossy().to_lowercase(), p.clone()); } }
+                }
+            }
+        }
+        w.at = Some(Instant::now());
+        w.counted = false;
+    }
+    if numbers && !w.counted { count(w); w.counted = true; }
+    f(w)
+}
+
+// Some working folders carry only a number. A chat is named for one only when it alone has worked in it, more than once: a
+// wrong name beside a tick box is worse than none.
+fn count(w: &mut Work) {
+    let mut by: HashMap<String, Vec<(PathBuf, u32)>> = HashMap::new();
+    let since = SystemTime::now() - Duration::from_secs(60 * 86400);
+    let files: Vec<PathBuf> = w.mains.values().cloned().collect();
+    for p in files {
+        let m = match fs::metadata(&p) { Ok(m) => m, Err(_) => continue };
+        let at = match m.modified() { Ok(t) if t > since => t, _ => continue };
+        if w.read.get(&p).map(|r| r.0 != at).unwrap_or(true) {
+            let mut n: HashMap<String, u32> = HashMap::new();
+            if let Ok(mut f) = fs::File::open(&p) {
+                let text = if m.len() < 3 << 20 { part(&mut f, 0, 3 << 20) } else { let a = part(&mut f, 0, 512 * 1024); a + "\n" + &part(&mut f, m.len() - (2 << 20), 2 << 20) };
+                for l in text.lines().filter(|l| l.contains("\"type\":\"tool_use\"")) { for k in numbers_in(l) { *n.entry(k).or_default() += 1; } }
+            }
+            w.read.insert(p.clone(), (at, n));
+        }
+        if let Some((_, n)) = w.read.get(&p) { for (k, c) in n { by.entry(k.clone()).or_default().push((p.clone(), *c)); } }
+    }
+    w.users = by.iter().filter(|b| b.1.len() == 1 && b.1[0].1 > 1).map(|b| (b.0.clone(), b.1[0].0.clone())).collect();
+    w.workers = by.into_iter().map(|(k, v)| (k, v.into_iter().map(|x| x.0).collect())).collect();
+}
+
+// every 123456 in ".../claude/s/123456/scratchpad", each once
+fn numbers_in(line: &str) -> HashSet<String> {
+    let mut v = HashSet::new();
+    let slashes = |s: &str| -> Option<usize> { let n = s.bytes().take_while(|b| *b == b'/' || *b == b'\\').count(); if n > 0 { Some(n) } else { None } };
+    for (i, _) in line.match_indices("claude") {
+        let s = &line[i + 6..];
+        let s = match slashes(s) { Some(n) => &s[n..], None => continue };
+        let s = match s.strip_prefix('s') { Some(s) => s, None => continue };
+        let s = match slashes(s) { Some(n) => &s[n..], None => continue };
+        let n = s.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if n < 6 { continue; }
+        if let Some(k) = slashes(&s[n..]) { if s[n + k..].starts_with("scratchpad") { v.insert(s[..n].to_string()); } }
+    }
+    v
+}
+
+fn file_name(p: &Path) -> String { p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default() }
+fn is_number(s: &str) -> bool { s.len() >= 6 && s.bytes().all(|b| b.is_ascii_digit()) }
+fn is_numbered(folder: &Path) -> bool { is_number(&file_name(folder)) && folder.parent().map(|p| p.ends_with("claude/s")).unwrap_or(false) }
+
+fn main_of_work(folder: &Path) -> Option<PathBuf> {
+    let name = file_name(folder);
+    if let Some(id) = ids(&name).last() { return with_work(false, |w| w.mains.get(id).cloned()); }
+    if is_numbered(folder) { with_work(true, |w| w.users.get(&name).cloned()) } else { None }
+}
+
+// the newest chat opened in this very folder
+fn newest_in(folder: &Path) -> Option<PathBuf> {
+    let name: String = folder.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    chat_homes().iter().flat_map(|h| fs::read_dir(h.join("projects").join(&name)).into_iter().flatten().flatten()).map(|e| e.path())
+        .filter(|p| p.extension().map(|x| x == "jsonl").unwrap_or(false))
+        .max_by_key(|p| fs::metadata(p).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH))
+}
+
+// Used in the last hour by any chat that worked in it: the named one, every other, or the newest one opened in that folder.
+pub fn chat_busy(folder: &Path) -> bool {
+    let since = hour_ago();
+    let mut l: Vec<PathBuf> = main_of_work(folder).into_iter().chain(newest_in(folder)).collect();
+    if is_numbered(folder) { l.extend(with_work(true, |w| w.workers.get(&file_name(folder)).cloned().unwrap_or_default())); }
+    l.iter().any(|p| match fs::metadata(p) { Ok(m) => written_since(&m, since), Err(e) => e.kind() != std::io::ErrorKind::NotFound })   // can't tell: leave it alone
+}
+
+// Is somebody working in this folder? Its chat was used, or a file in it was written, in the last hour. A folder's own
+// date says nothing: deleting one thing inside changes it.
+pub fn folder_busy(folder: &Path) -> bool {
+    if chat_busy(folder) { return true; }
+    let since = hour_ago();
+    let mut on = false;
+    engine::walk(folder, &HashSet::new(), &[], &mut |_, m| on |= written_since(m, since));
+    on
+}
+
+// Its chat's name, and the project folder that chat works in. None: not one chat's folder, so its own name stays.
+pub fn title_of_work(folder: &Path) -> Option<(String, Option<String>)> {
+    let name = file_name(folder);
+    let whose = !ids(&name).is_empty();
+    if let Some(n) = main_of_work(folder).and_then(|f| look(&f)) {
+        let at = n.folder.map(|f| if f.contains("/scratch-workspaces/") { "No folder".to_string() } else { file_name(Path::new(&f)) }).filter(|f| !f.is_empty());
+        return Some((n.title.unwrap_or_else(|| "Unnamed chat".into()), at));
+    }
+    let s = folder.to_string_lossy();
+    if s.contains("/antigravity") { return if whose { Some(("Antigravity session".into(), None)) } else { None }; }
+    if !s.contains("/claude") { return None; }
+    let at = Some(format!("folder {}", if whose { name.chars().take(8).collect::<String>() } else if name.chars().count() > 14 { format!("{}\u{2026}", name.chars().take(12).collect::<String>()) } else { name.clone() }));
+    if whose { Some(("Files from a deleted chat".into(), at)) } else if is_number(&name) { Some(("Files from a chat with no name".into(), at)) } else { None }
 }
 
 // ---- names, from the chat's own files ----
@@ -147,7 +305,7 @@ pub fn name(r: &mut Row, codex: &HashMap<String, String>) {
             r.place = Some(n.folder.map(|f| engine::mid_path(Path::new(&f), 34)).unwrap_or_else(|| "Claude Code".into()));
         }
         None => {
-            r.title = Some(if r.pile == Pile::Chats { "Unnamed chat" } else { "A chat that's already gone" }.into());
+            r.title = Some(if r.pile == Pile::Chats { "Unnamed chat" } else { "Files from a deleted chat" }.into());
             r.place = Some("Claude Code".into());
         }
     }
