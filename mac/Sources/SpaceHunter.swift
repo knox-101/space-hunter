@@ -3330,9 +3330,9 @@ struct MainView: View {
                 Button("Back to recommended") { state.resetAll() }.buttonStyle(KeyStyle())
                     .guidePart(6)
                     .padding(.trailing, 4)
-                // the amount is in the display above; what goes now and what waits is in the next window
+                // the same figure as the display above; what goes now and what waits is in the next window
                 Button(action: { if state.cleaning { openWindow(id: "cleaning") } else { confirm = true } }) {
-                    Text(state.cleanRunning ? "Show cleaning" : state.scanning > 0 ? "Scanning …" : "Clean").frame(minWidth: 130)
+                    Text(state.cleanRunning ? "Show cleaning" : state.scanning > 0 ? "Scanning …" : "Clean \(Engine.fmt(state.selectedBytes))").frame(minWidth: 130)
                 }
                 .buttonStyle(KeyStyle(primary: true, big: true))
                 .disabled(!state.cleaning && (state.scanning > 0 || state.selectedBytes == 0))

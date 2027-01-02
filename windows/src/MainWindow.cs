@@ -1525,7 +1525,7 @@ namespace SpaceHunter
             disp.ScanDone = cats.Count(c => c.Scanned); disp.ScanTotal = cats.Count;
             disp.SetScanning(busy); PutDisks(busy);
             disp.Invalidate(); tiers.Invalidate(); list.Invalidate();
-            cleanKey.Text = cleaning ? "show cleaning" : busy ? "scanning …" : "clean";   // the amount is in the display above; what goes now and what waits is in the next window
+            cleanKey.Text = cleaning ? "show cleaning" : busy ? "scanning …" : "clean " + Engine.Fmt(disp.Selected);   // the same figure as the display above; what goes now and what waits is in the next window
             cleanKey.Busy = busy && !cleaning; if (cats.Count > 0) cleanKey.Progress = cats.Count(c => c.Scanned) / (float)cats.Count;
             cleanKey.Enabled = cleaning || !busy && cats.Any(c => c.Checked && (c.Blocked || c.Scanned && (c.Bytes > 0 || c.Files > 0)) || c.PicksGo);
             resetKey.Enabled = !cleaning;   // ticks and ages stay as they were until the clean is done

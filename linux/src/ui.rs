@@ -1076,7 +1076,7 @@ fn refresh_top(u: &Rc<Ui>) {
     let can_clean = st.pending == 0 && st.cats.iter().any(|c| c.checked && (c.bytes > 0 || c.files > 0) || c.picks_go());
     u.sheen.set_visible(st.pending > 0 && !st.cleaning);
     if !st.cats.is_empty() { u.sheen_p.set(st.cats.iter().filter(|c| c.scanned).count() as f64 / st.cats.len() as f64); }
-    u.clean.set_label(&if st.cleaning { "SHOW CLEANING".to_string() } else if st.pending > 0 { "SCANNING …".to_string() } else { "CLEAN".to_string() });   // the amount is in the display above; what goes now and what waits is in the next window
+    u.clean.set_label(&if st.cleaning { "SHOW CLEANING".to_string() } else if st.pending > 0 { "SCANNING …".to_string() } else { format!("CLEAN {}", fmt(selected)) });   // the same figure as the display above; what goes now and what waits is in the next window
     u.clean.set_sensitive(st.cleaning || can_clean);
     // the rail redraws from the state; the marker sits under the open section unless it's sliding there
     if !u.sliding.get() { u.mark.set(ORDER.iter().position(|l| *l == st.tier).unwrap_or(0) as f64); }
