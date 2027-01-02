@@ -1915,7 +1915,7 @@ fn confirm(u: &Rc<Ui>) {
         Rc::new(move || {
             let trash = t.get();
             if trash { bin.add_css_class("on"); del.remove_css_class("on"); } else { del.add_css_class("on"); bin.remove_css_class("on"); }
-            if let Some(h) = &work_head { h.set_text(if trash { "WON'T COME BACK \u{00B7} TO THE TRASH" } else { "WON'T COME BACK \u{00B7} DELETED FOR GOOD" }); }
+            if let Some(h) = &work_head { h.set_text(if trash { "CAN'T BE REBUILT \u{00B7} TO THE TRASH" } else { "CAN'T BE REBUILT \u{00B7} DELETED FOR GOOD" }); }
             hint.set_text(&if trash && work { "What can't be rebuilt goes to the Trash, and one click puts it all back afterwards.".to_string() }
                           else if trash { "Everything goes to the Trash, and one click puts it all back afterwards.".to_string() }
                           else { format!("{}Everything is deleted permanently and can't be restored.",
