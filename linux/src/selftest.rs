@@ -403,8 +403,6 @@ fn leftovers(home: &Path, check: &dyn Fn(&str, bool)) {
     hub.is_custom = true;
     hub.added_files = [home.join("film/renders/mine")].into_iter().collect();
     check("in a folder you added, what has a row of its own isn't counted again", measure(&hub).files == 2);   // loose and the video
-    hub.roots = vec![home.join("film")];
-    hub.keep_like = None;
     fs::rename(home.join("film/renders/final.mp4"), home.join("final.mp4")).ok();
     clean(&hub);
     fs::rename(home.join("final.mp4"), home.join("film/renders/final.mp4")).ok();
