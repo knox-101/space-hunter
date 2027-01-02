@@ -45,6 +45,9 @@ namespace SpaceHunter
             if (Kind == Kind.Frames) return OnlyHeld ? "Held back. Open to see why, and to choose" : Engine.Fmt(Held) + " more is held back, open to choose";
             return OnlyHeld ? "Used in the last " + Engine.FmtAge(AgeMinutes) + ", so it's held back. Open to choose" : Engine.Fmt(Held) + " newer is held back, open to choose";
         }
+        // Open in another program when it was measured, so not in any figure: said with the program's name
+        public long Busy; public string BusyBy = ""; public HashSet<string> BusyPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        public string BusyLine() { return Busy < 1 << 20 ? "" : Engine.Fmt(Busy) + " more once you close " + (BusyBy.Length > 0 ? BusyBy : "the app using it"); }
         public bool Sessions;             // one folder for each AI chat: named by its chat, and newer ones can be ticked by hand
         public List<FrameRun> Runs = new List<FrameRun>();   // video render leftovers, once found
         public long Yours, Kept;   // what stays in its folders: maybe your work, or kept by you
@@ -139,7 +142,7 @@ namespace SpaceHunter
         public string Plain;                            // what it is, in one everyday sentence: always in view in the panel
         public string KeepIf;                           // does it come back, and when to keep it: always in view in the panel
         static string FirstOf(string t) { if (string.IsNullOrEmpty(t)) return ""; int i = t.IndexOf(". "); return i > 0 && i < 160 ? t.Substring(0, i + 1) : t; }
-        public string PlainLine() { return IsCustom ? "A folder you added." + (Within().Any(Directory.Exists) ? " Part of it has a row of its own, so it isn't counted here." : "") : string.Join(" ", new[] { Plain ?? (Refused == null ? FirstOf(What) : null), LastRan(), Stay - Kept >= 1 << 20 ? Engine.Fmt(Stay - Kept) + " in here may be yours, so it stays until you tick it." : null, Kept >= 1 << 20 ? Engine.Fmt(Kept) + " you unticked stays." : null }.Where(q => !string.IsNullOrEmpty(q))); }   // shown in its open row
+        public string PlainLine() { return IsCustom ? "A folder you added." + (Within().Any(Directory.Exists) ? " Part of it has a row of its own, so it isn't counted here." : "") : string.Join(" ", new[] { Plain ?? (Refused == null ? FirstOf(What) : null), LastRan(), Busy >= 1 << 20 ? Engine.Fmt(Busy) + " isn't counted: " + (BusyBy.Length > 0 ? BusyBy + " has" : "an app has") + " it open. Close it first to clean that too." : null, Stay - Kept >= 1 << 20 ? Engine.Fmt(Stay - Kept) + " in here may be yours, so it stays until you tick it." : null, Kept >= 1 << 20 ? Engine.Fmt(Kept) + " you unticked stays." : null }.Where(q => !string.IsNullOrEmpty(q))); }   // shown in its open row
         public string KeepLine() { return Refused != null ? "" : IsCustom ? FirstOf(SafeText) + " Check before ticking." : KeepIf ?? FirstOf(After); }
         public bool ByChat;                             // AI agents' chats: shown by name, sorted by what you'd lose; picks follow the age too
         public Dictionary<string, string> Names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);   // what a known file is
@@ -225,10 +228,11 @@ namespace SpaceHunter
     {
         public long Files, Bytes, Skipped, Recycled, RecycledBytes;
         public long Held;                                    // while measuring: too new for the age rule
+        public long Busy; public List<string> BusyPaths = new List<string>();   // while measuring: open in another program, so it can't be deleted now
         public long Yours, Kept; public bool Holding;        // while measuring: what stays, counted only when Holding
         public readonly long[] On = new long[Disks.Count];   // while measuring: how much of Bytes is on each disk
         public void Put(string path, long len) { Bytes += len; On[Disks.At(path)] += len; }
-        public void Add(Counter part) { Files += part.Files; Bytes += part.Bytes; Held += part.Held; Yours += part.Yours; Kept += part.Kept; for (int i = 0; i < On.Length; i++) On[i] += part.On[i]; }
+        public void Add(Counter part) { Files += part.Files; Bytes += part.Bytes; Held += part.Held; Busy += part.Busy; BusyPaths.AddRange(part.BusyPaths); Yours += part.Yours; Kept += part.Kept; for (int i = 0; i < On.Length; i++) On[i] += part.On[i]; }
         public volatile bool Cancel;
         public string Current;
         public Action<string, long, bool> OnItem;            // path, size, deleted?
@@ -718,6 +722,7 @@ namespace SpaceHunter
             DateTime t = f.Age; long len = f.Length;
             if (Keep.IsKept(f.Path)) { if (cnt.Holding) cnt.Kept += len; return; }   // on the keep list: never touched
             if (t >= cutoff) { if (delete) cnt.Skipped++; else cnt.Held += len; return; }
+            if (!delete && OpenFiles.Holds(f.Path, len)) { cnt.Busy += len; cnt.BusyPaths.Add(f.Path); return; }   // never promised: Windows won't let it go while it's open
             if (!delete) { cnt.Files++; if (linksNow == null || !linksNow.Holds(f)) cnt.Put(f.Path, len); return; }
             f.Shared = linksNow != null && len >= linksNow.Min;
             f.Cut = cutoff; cnt.Current = f.Path;
@@ -730,6 +735,7 @@ namespace SpaceHunter
         static void Gone(Item f, bool ok, Counter cnt)
         {
             lock (cnt) { if (ok) { cnt.Files++; cnt.Bytes += f.Length; } else cnt.Skipped++; }
+            if (!ok) OpenFiles.Refused(f.Path, f.Length);
             if (cnt.OnItem != null) cnt.OnItem(f.Path, f.Length, ok);
         }
 

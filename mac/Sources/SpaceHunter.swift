@@ -7064,6 +7064,7 @@ enum LogicTest {
         c.bytes = m.bytes; c.files = m.files; c.held = m.held
         check(m.files == 1 && c.heldBack >= 2_000_000 && c.heldBack < 4_000_000, "newer session folders are held back, without the one in use")
         let e = InsideEntry(path: root + "/new", dir: true, depth: 0, up: nil)
+        if let size = FolderSize.measure(e.path, c, top: true, stop: { false }) { e.m = size; e.timed = true }
         let r = InsideRules(cat: c, roots: [root], skip: [], tops: [root + "/new": Date().addingTimeInterval(-3 * 86400), root + "/old": Date().addingTimeInterval(-30 * 86400)])
         check(r.byHand(e) && !r.on(e) && r.group(e) == 1, "a newer one has a box of its own, unticked")
         c.checked = false; c.picks = [root + "/new", root + "/live"]

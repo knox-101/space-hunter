@@ -217,6 +217,7 @@
         "%LOCALAPPDATA%\\NVIDIA\\DXCache",
         "%LOCALAPPDATA%\\NVIDIA\\GLCache",
         "%LOCALAPPDATA%\\AMD\\DxCache",
+        "%LOCALAPPDATA%\\AMD\\DxcCache",
         "%LOCALAPPDATA%\\AMD\\GLCache",
         "%LOCALAPPDATA%\\D3DSCache",
         "%LOCALAPPDATA%\\NVIDIA Corporation\\NV_Cache",

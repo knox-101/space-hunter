@@ -420,8 +420,9 @@ namespace SpaceHunter
                 if (undone != null) line(movedBack ? "Put back where it was" : "Emptied from the bin", movedOn > 0 ? Engine.Fmt(movedOn) : "", mut, fList);
                 else if (cnt.RecycledBytes > 0 && !binOnly) line("+ waiting in the Recycle Bin", Engine.Fmt(cnt.RecycledBytes), mut, fList);
                 if (binOnly && undone == null) line("Empty the Recycle Bin to get this space back", "", mut, fList);
-                long kept = cnt.Skipped;
-                line(cnt.Files.ToString("N0") + (cnt.Files == 1 ? " file" : " files") + (kept > 0 ? "  ·  " + kept.ToString("N0") + " kept (in use or too new)" : ""), TimeSpan.FromSeconds(Math.Max(1, Math.Ceiling(clock.Elapsed.TotalSeconds))).ToString(@"m\:ss"), mut, fList);
+                long kept = cnt.Skipped; var open = sel.Where(c => c.Busy >= 1 << 20).OrderByDescending(c => c.Busy).ToList();
+                string busy = open.Count == 0 ? "" : Engine.Fmt(open.Sum(c => c.Busy)) + " more once you close " + (open.Count == 1 && open[0].BusyBy.Length > 0 ? open[0].BusyBy : open.Count > 1 && open[0].BusyBy.Length > 0 ? open[0].BusyBy + " and others" : "the app using it");
+                line(cnt.Files.ToString("N0") + (cnt.Files == 1 ? " file" : " files") + (busy.Length > 0 ? "  ·  " + busy : kept > 0 ? "  ·  " + kept.ToString("N0") + " kept (in use or too new)" : ""), TimeSpan.FromSeconds(Math.Max(1, Math.Ceiling(clock.Elapsed.TotalSeconds))).ToString(@"m\:ss"), mut, fList);
             }
         }
 
